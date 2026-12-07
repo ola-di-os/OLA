@@ -15,6 +15,10 @@ from .database import Base, engine, SessionLocal, append_evidence_atomic, prepar
 from .models import Tenant, ApiKey, EvidenceRecord, CheckoutOrder, CheckoutOrderControl, CheckoutExecutionJob
 from .api_key_hashing import api_key_fingerprint
 from .hashchain import canonical_json
+from .invoice_contract import InvoiceContractError, build_invoice_intent, parse_invoice_intent
+from .document_store import (
+    DocumentStoreError, DocumentStoreUnavailable, MAX_PDF_BYTES, store_invoice_pdf,
+)
 from .igor_evidence_verifier import verify_chain
 from .agent_runtime import run_agent_task
 from .agent_registry import build_agent_registry
@@ -241,6 +245,45 @@ def chat_endpoint(body: dict, x_api_key: str | None = Header(default=None)):
     return chat(tenant_id, clean)
 
 
+
+
+@app.post("/documents", status_code=201)
+async def upload_invoice_document(request: Request, x_api_key: str | None = Header(default=None)):
+    """Validate and privately store an original invoice PDF for a single requester."""
+    tenant_id, requester_id = identity_from_key(x_api_key)
+    media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if media_type != "application/pdf":
+        raise HTTPException(status_code=415, detail="Content-Type must be application/pdf")
+
+    content = bytearray()
+    async for chunk in request.stream():
+        content.extend(chunk)
+        if len(content) > MAX_PDF_BYTES:
+            raise HTTPException(status_code=413, detail="PDF exceeds the 12 MiB size limit")
+    try:
+        manifest = store_invoice_pdf(tenant_id, requester_id, bytes(content))
+        checkout_task = build_invoice_intent(
+            manifest["document_id"], manifest["sha256"]
+        )
+    except DocumentStoreUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+    except (DocumentStoreError, InvoiceContractError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    return {
+        "document": {
+            "document_id": manifest["document_id"],
+            "sha256": manifest["sha256"],
+            "bytes": manifest["bytes"],
+            "page_count": manifest["page_count"],
+            "storage_version": manifest["storage_version"],
+            "media_type": manifest["media_type"],
+            "encryption": manifest["encryption"],
+        },
+        "checkout_task": checkout_task,
+        "checkout_instruction": "Submit checkout_task as the task field to POST /checkout.",
+    }
+
 @app.post("/checkout")
 def create_checkout_session(
     body: dict,
@@ -252,6 +295,13 @@ def create_checkout_session(
     if not isinstance(task, str) or not task.strip():
         raise HTTPException(status_code=400, detail="task is required")
     task = task.strip()
+    try:
+        parse_invoice_intent(task)
+    except InvoiceContractError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"paid checkout requires a valid invoice.verify service intent: {exc}",
+        ) from None
     if not isinstance(idempotency_key, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{8,128}", idempotency_key):
         raise HTTPException(status_code=400, detail="a valid Idempotency-Key header is required")
 

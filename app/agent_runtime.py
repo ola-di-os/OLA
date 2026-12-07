@@ -71,6 +71,70 @@ MAX_EXPRESSION_NODES = 128
 MAX_EXPRESSION_DEPTH = 24
 MAX_LITERAL_ABS = 10**12
 
+_INVOICE_EXTRACTION_JSON_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "invoice_number": {"type": "string"},
+        "supplier_name": {"type": "string"},
+        "invoice_date": {"type": ["string", "null"]},
+        "currency": {"type": "string"},
+        "net_amount": {"type": "string"},
+        "vat_rate_percent": {"type": "string"},
+        "vat_amount": {"type": "string"},
+        "gross_amount": {"type": "string"},
+        "line_items": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "description": {"type": "string"},
+                    "net_amount": {"type": "string"},
+                    "vat_amount": {"type": "string"},
+                    "gross_amount": {"type": "string"},
+                },
+                "required": ["description", "net_amount", "vat_amount", "gross_amount"],
+                "additionalProperties": False,
+            },
+        },
+        "unresolved_items": {"type": "array", "items": {"type": "string"}},
+        "source_refs": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "field": {"type": "string"},
+                    "page": {"type": "integer", "minimum": 1},
+                    "quote": {"type": "string"},
+                },
+                "required": ["field", "page", "quote"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": [
+        "invoice_number", "supplier_name", "invoice_date", "currency",
+        "net_amount", "vat_rate_percent", "vat_amount", "gross_amount",
+        "line_items", "unresolved_items", "source_refs",
+    ],
+    "additionalProperties": False,
+}
+
+
+def _llm_timeout(provider, *, invoice_task=False):
+    default = 180 if provider == "ollama" and invoice_task else 15
+    raw = os.getenv("OLA_LLM_TIMEOUT", str(default))
+    try:
+        configured = float(raw)
+    except (TypeError, ValueError):
+        raise ValueError("OLA_LLM_TIMEOUT must be a positive number of seconds") from None
+    if not 1 <= configured <= 900:
+        raise ValueError("OLA_LLM_TIMEOUT must be between 1 and 900 seconds")
+    if provider == "openai":
+        return min(15.0, configured)
+    if provider == "ollama" and invoice_task:
+        return max(30.0, configured)
+    return min(15.0, configured)
+
 
 def _safe_expression(task):
     if not isinstance(task, str) or len(task) > MAX_AGENT_TASK_CHARS:
@@ -152,7 +216,11 @@ def _invoke_llm(agent, task, context):
         return None
     if mode != "required":
         raise RuntimeError("OLA_LLM_MODE must be deterministic or required")
-    prompt = canonical_json({"agent": agent, "task": task, "context": context})
+    invoice_task = agent == "codeact" and context.get("service_id") == "invoice.verify"
+    prompt_payload = {"agent": agent, "task": task, "context": context}
+    if provider == "ollama" and invoice_task:
+        prompt_payload["structured_output_schema"] = _INVOICE_EXTRACTION_JSON_SCHEMA
+    prompt = canonical_json(prompt_payload)
     system_message = (
         "You are one agent in OLA di-OS. Return concise JSON-compatible reasoning output. "
         "Do not claim tools or evidence you did not actually use."
@@ -197,7 +265,7 @@ def _invoke_llm(agent, task, context):
             endpoint,
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
             json=payload,
-            timeout=min(15.0, max(1.0, float(os.getenv("OLA_LLM_TIMEOUT", "15")))),
+            timeout=_llm_timeout(provider, invoice_task=invoice_task),
             follow_redirects=False,
             trust_env=False,
         )
@@ -220,6 +288,7 @@ def _invoke_llm(agent, task, context):
             "prompt_digest": _digest(prompt),
             "output": output,
             "response_id": body.get("id"),
+            "response_id_kind": "provider_response_id",
         }
 
     if provider == "ollama":
@@ -227,11 +296,29 @@ def _invoke_llm(agent, task, context):
         base_url = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").strip().rstrip("/")
         base_url = _validate_ollama_base_url(base_url)
         options = {"temperature": 0}
-        token_budget = os.getenv("OLA_OLLAMA_NUM_PREDICT")
-        if token_budget is not None:
-            if not token_budget.isascii() or not token_budget.isdecimal() or not 1 <= int(token_budget) <= 512:
-                raise ValueError("OLA_OLLAMA_NUM_PREDICT must be an integer from 1 to 512")
+        if invoice_task:
+            context_size = os.getenv("OLA_OLLAMA_NUM_CTX", "4096")
+            if (
+                not context_size.isascii()
+                or not context_size.isdecimal()
+                or not 2048 <= int(context_size) <= 32768
+            ):
+                raise ValueError("OLA_OLLAMA_NUM_CTX must be an integer from 2048 to 32768")
+            token_budget = os.getenv("OLA_OLLAMA_NUM_PREDICT", "1024")
+            if (
+                not token_budget.isascii()
+                or not token_budget.isdecimal()
+                or not 128 <= int(token_budget) <= 2048
+            ):
+                raise ValueError("OLA_OLLAMA_NUM_PREDICT must be an integer from 128 to 2048 for invoice.verify")
+            options["num_ctx"] = int(context_size)
             options["num_predict"] = int(token_budget)
+        else:
+            token_budget = os.getenv("OLA_OLLAMA_NUM_PREDICT")
+            if token_budget is not None:
+                if not token_budget.isascii() or not token_budget.isdecimal() or not 1 <= int(token_budget) <= 512:
+                    raise ValueError("OLA_OLLAMA_NUM_PREDICT must be an integer from 1 to 512")
+                options["num_predict"] = int(token_budget)
         payload = {
             "model": model,
             "messages": [
@@ -280,27 +367,45 @@ def _invoke_llm(agent, task, context):
                 nodes_schema["maxItems"] = 4
                 nodes_schema["items"]["properties"]["needs"]["maxItems"] = 0
             options["num_predict"] = max(options.get("num_predict", 0), 256)
+        elif invoice_task:
+            payload["format"] = _INVOICE_EXTRACTION_JSON_SCHEMA
         response = httpx.post(
             f"{base_url}/api/chat",
             headers={"Content-Type": "application/json"},
             json=payload,
-            timeout=min(15.0, max(1.0, float(os.getenv("OLA_LLM_TIMEOUT", "15")))),
+            timeout=_llm_timeout(provider, invoice_task=invoice_task),
             follow_redirects=False,
             trust_env=False,
         )
         response.raise_for_status()
         body = response.json()
-        output = body.get("message", {}).get("content")
-        if not output:
+        if not isinstance(body, dict):
+            raise RuntimeError("Ollama response is not a JSON object")
+        message = body.get("message")
+        output = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(output, str) or not output.strip():
             raise RuntimeError("Ollama response contained no message content")
-        response_id = body.get("id") or f"ollama:{_digest(canonical_json(body))}"
+        created_at = body.get("created_at")
+        if not isinstance(created_at, str) or not created_at.strip():
+            raise RuntimeError("Ollama response omitted created_at; response fingerprint cannot be derived")
+        response_fingerprint = _digest(canonical_json({
+            "provider": "ollama",
+            "model": model,
+            "created_at": created_at,
+            "output": output,
+        }))
         return {
             "provider": "ollama",
             "model": model,
             "invocation_type": "real_llm",
             "prompt_digest": _digest(prompt),
             "output": output,
-            "response_id": response_id,
+            "response_id": "ollama:derived:" + response_fingerprint,
+            "response_id_kind": "derived_response_fingerprint",
+            "created_at": created_at,
+            "total_duration_ns": body.get("total_duration"),
+            "prompt_eval_count": body.get("prompt_eval_count"),
+            "eval_count": body.get("eval_count"),
         }
 
     if mode == "required":
