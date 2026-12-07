@@ -522,12 +522,13 @@ def run_spike(
             case_model_calls = model_call_state["count"] - case_calls_before
             expected_fields = expected["expected_fields"]
             mismatch = []
-            for field, expected_key in FIELD_MAP.items():
-                target = expected_fields.get(expected_key)
-                actual = actual_fields.get(expected_key)
-                if not _same_value(actual, target):
-                    mismatch.append(field)
-                    field_mismatches[field] += 1
+            if not budget_error:
+                for field, expected_key in FIELD_MAP.items():
+                    target = expected_fields.get(expected_key)
+                    actual = actual_fields.get(expected_key)
+                    if not _same_value(actual, target):
+                        mismatch.append(field)
+                        field_mismatches[field] += 1
             field_error_cases[case_id] = mismatch
 
             expected_status = expected["expected_status"]
@@ -539,15 +540,19 @@ def run_spike(
                 and not mismatch
                 and report_built
             )
-            if expected["intentional_error"]:
-                if observed_status in {"DISCREPANCY", "UNRESOLVED"} and igor_status == "VERIFIED":
-                    intentional_detected += 1
-                    for field in ERROR_FIELD_MAP.get(expected.get("error_kind"), ()):
-                        detected_errors_by_field[field] += 1
-                if observed_status == "CONSISTENT":
-                    missed_errors += 1
-            elif expected_status == "CONSISTENT" and observed_status != "CONSISTENT":
-                false_alarms += 1
+            # A hard-cap stop means no model result exists for this invoice.
+            # Exclude it from extraction-quality counters instead of calling it
+            # a false alarm or a missed anomaly.
+            if not budget_error:
+                if expected["intentional_error"]:
+                    if observed_status in {"DISCREPANCY", "UNRESOLVED"} and igor_status == "VERIFIED":
+                        intentional_detected += 1
+                        for field in ERROR_FIELD_MAP.get(expected.get("error_kind"), ()):
+                            detected_errors_by_field[field] += 1
+                    if observed_status == "CONSISTENT":
+                        missed_errors += 1
+                elif expected_status == "CONSISTENT" and observed_status != "CONSISTENT":
+                    false_alarms += 1
 
             results.append({
                 "case_id": case_id,
@@ -563,6 +568,7 @@ def run_spike(
                 "model_calls": case_model_calls,
                 "json_retry_count": case_json_retry_count,
                 "runtime_completed": runtime_result is not None,
+                "budget_blocked": budget_error,
             })
             if budget_error:
                 break
