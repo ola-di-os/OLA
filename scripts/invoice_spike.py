@@ -620,7 +620,7 @@ def run_spike(
                 "signed customer report review/release/delivery",
                 "PostgreSQL-specific execution path",
             ],
-                "total_invoices": total,
+            "total_invoices": total,
             "selected_case_ids": [case["case_id"] for case in cases],
             "fully_correct_invoices": correct,
             "invoices_with_errors": erroneous,
