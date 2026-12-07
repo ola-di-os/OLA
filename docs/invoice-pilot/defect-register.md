@@ -1,6 +1,6 @@
 # B5 invoice pilot - defect register
 
-CI evidence below applies only to the exact source SHA shown. The latest validated code/test SHA is 382fbb6d42746b9d8d8f8e4695bc59292ebb5437.
+CI evidence below applies only to the exact source SHA shown. The latest previously CI-validated code/test SHA is 382fbb6d42746b9d8d8f8e4695bc59292ebb5437. Candidate fixes are on 2e3880d835ca1bde56c230a944fe77d07b622a7f; the corresponding PR CI was queued when this register was updated.
 
 | ID | Priority | Status | Evidence / closure rule |
 |---|---|---|---|
@@ -13,7 +13,8 @@ CI evidence below applies only to the exact source SHA shown. The latest validat
 | B5-P1-01 versioned business-result contract | P1 | CLOSED (regression CI) | ola.invoice-business-result.v1, service version and canonical digest validated by the full application suite on SHA 382fbb6. |
 | B5-P1-02 source and context negative cases | P1 | CLOSED (regression CI) | On SHA 974c81c, Python package push/PR succeeded; tests cover source number formats, owner-scoped duplicate scan, future date, mixed currency, multi-rate limitation and missing required fields. Spike integration suite, authenticated upload counter and exact field-breakdown assertions passed on SHA 382fbb6. |
 | B5-P1-03 PostgreSQL paid-order end-to-end | P1 | OPEN | OLA paid-order PostgreSQL contract workflow run 47765876212 succeeded, but a real Stripe-test-mode invoice through paid worker, Human Gate, report review and customer delivery has not been demonstrated. Some PostgreSQL integration tests were skipped without OLA_TEST_POSTGRES_URL. |
-| B5-P2-01 decision.candidate in report evidence_ids | P2 | OPEN / intentionally deferred | The candidate is appended after the report is hashed and itself contains decision_report_sha256. Including its record ID in that report would create a digest cycle. Do not change the ledger format or append order in this scope. |
+| B5-P1-04 missing currency classification | P1 | IMPLEMENTED; CI PENDING | IGOR previously classified a missing currency as a discrepancy while business_runtime classified it as UNRESOLVED. IGOR now independently classifies absent/blank currency as UNRESOLVED and malformed non-empty currency as DISCREPANCY. Regression test added in tests/test_igor_invoice_verify.py; CI confirmation pending for candidate SHA 2e3880d. |
+| B5-P2-01 decision.candidate in report evidence_ids | P2 | IMPLEMENTED; CI PENDING | A canonical UUID is reserved before decision_report sealing, added to evidence_ids, and passed to the existing V4 writer. The candidate payload then stores report_sha256. The UUID is not part of V4 record-hash material, so there is no digest cycle; no evidence columns, V4 payload envelope, hash algorithm, append-only policy, or Human Gate behavior changed. Unit and NINA/IGOR integration tests cover the reserved ID, chain validity and report-digest linkage. CI confirmation pending for candidate SHA 2e3880d. |
 
 ## Mock spike result (CI, SHA 382fbb6)
 
@@ -31,3 +32,11 @@ CI evidence below applies only to the exact source SHA shown. The latest validat
 ## Immutable boundary
 
 No new agents, replacement of NINA/IGOR, ledger redesign, Human Gate changes, signed-approval changes, nonce changes, report-release changes, Stripe changes, migrations, deployment or key provisioning are part of this branch.
+
+
+## Candidate fix evidence (not yet CI-closed)
+
+- `tests/test_igor_invoice_verify.py` now asserts canonical business-result bytes in `decision_report` equal the object captured at the IGOR verification boundary, checks the candidate ID appears in the report, and checks the candidate payload stores the resulting report digest.
+- `tests/test_evidence_writer_v4.py` checks preallocated canonical UUID acceptance, invalid UUID rejection and unchanged V4 chain verification.
+- `tests/test_igor_invoice_verify.py` adds the missing-currency regression: business_runtime emits `UNRESOLVED`, while IGOR verifies that classification rather than converting it to `DISCREPANCY` or `BLOCK`.
+- Latest code/test candidate SHA: `2e3880d835ca1bde56c230a944fe77d07b622a7f`. PR workflows were queued; no success claim is made until they complete on the candidate SHA.
