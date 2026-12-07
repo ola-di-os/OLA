@@ -88,6 +88,7 @@ def run_nina_task(tenant_id, requester_id, task_text, requested_tools, *, execut
             "service_version": invoice_intent["service_version"],
             "document_id": invoice_intent["document"]["document_id"],
             "document_sha256": invoice_intent["document"]["sha256"],
+            "document_storage_version": runtime["runtime"]["business_result"]["document"]["storage_version"],
             "model_profile_sha256": invoice_intent["model_profile"]["sha256"],
         }
     append_record(
@@ -140,7 +141,21 @@ def run_nina_task(tenant_id, requester_id, task_text, requested_tools, *, execut
 
     expected_provider = provider if invocation_type == "real_llm" else None
     expected_model = model if invocation_type == "real_llm" else None
-    expected_result = execution[0].get("tool_output", "") if execution else ""
+    expected_result = (
+        runtime["runtime"].get("final_result")
+        if invoice_service else execution[0].get("tool_output", "") if execution else ""
+    )
+    expected_context = None
+    if invoice_service:
+        expected_context = {
+            "tenant_id": tenant_id,
+            "order_id": execution_context.get("order_id"),
+            "execution_job_id": execution_context.get("execution_job_id"),
+            "request_hash": execution_context.get("request_hash"),
+            "task_hash": hashlib.sha256(task_text.encode("utf-8")).hexdigest(),
+            "requester_id": requester_id,
+            **service_context,
+        }
     igor = IgorVerifier().verify_records(
         record_dicts,
         runtime_commit,
@@ -149,6 +164,7 @@ def run_nina_task(tenant_id, requester_id, task_text, requested_tools, *, execut
         expected_provider=expected_provider,
         expected_model=expected_model,
         expected_run_id=run_id,
+        expected_context=expected_context,
     )
     replay = build_replay(record_dicts)
     replay_verification = verify_replay(

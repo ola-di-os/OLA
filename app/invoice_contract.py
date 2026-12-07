@@ -18,7 +18,9 @@ MODEL_PROFILE = {
         "Do not infer missing values. Extract only values supported by the source. "
         "Return the exact versioned invoice extraction JSON schema requested by OLA. "
         "Include page-numbered verbatim source quotes for every required field. "
-        "Do not make legal, tax-compliance, approval, or payment decisions."
+        "For every line item, add one source_ref whose field is line_item_1, line_item_2, "
+        "etc.; its verbatim quote must contain that line description and its net, VAT and "
+        "gross values. Do not make legal, tax-compliance, approval, or payment decisions."
     ),
 }
 MODEL_PROFILE_SHA256 = hashlib.sha256(

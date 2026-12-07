@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from app import business_runtime
+from app import business_runtime, nina_execution
 from app.database import SessionLocal
 from app.igor import IgorVerifier
 from app.models import EvidenceRecord
@@ -134,6 +134,103 @@ def test_igor_reopens_original_pdf_and_blocks_after_ciphertext_tampering(
     ciphertext[-1] ^= 0x01
     ciphertext_path.write_bytes(ciphertext)
 
-    verification = _verify(task, result["final_result"], records, expected)
+    verification = _verify(task, result["final_result"], records, expected, result["run_id"])
 
     assert verification.status == "BLOCK", verification
+
+
+def test_nina_execution_passes_final_business_result_and_context_to_igor(
+    monkeypatch, tmp_path
+):
+    tenant_id, requester_id, task, context, _manifest = _prepare(
+        monkeypatch, tmp_path
+    )
+    output = _extraction()
+    monkeypatch.setattr(
+        business_runtime,
+        "_invoke_llm",
+        lambda agent, prompt, model_context: _fake_model(output),
+        raising=False,
+    )
+
+    result = nina_execution.run_nina_task(
+        tenant_id,
+        requester_id,
+        task,
+        ["invoice.verify"],
+        execution_context=context,
+    )
+
+    assert result["igor"]["status"] == "VERIFIED", result["igor"]
+    assert result["provenance"]["status"] == "VERIFIED"
+    assert result["business_result_sha256"]
+
+    with SessionLocal() as db:
+        records = db.query(EvidenceRecord).filter(
+            EvidenceRecord.tenant_id == tenant_id
+        ).order_by(EvidenceRecord.seq.asc()).all()
+    provenance = [
+        json.loads(record.payload_json)
+        for record in records
+        if record.record_type == "provenance.runtime"
+    ]
+    assert len(provenance) == 1
+    assert provenance[0]["result"] is None
+    assert provenance[0]["business_result_sha256"] == result["business_result_sha256"]
+    assert provenance[0]["order_id"] == context["order_id"]
+    assert provenance[0]["execution_job_id"] == context["execution_job_id"]
+    assert "Example GmbH" not in records[-2].payload_json
+    assert "1000.00" not in records[-2].payload_json
+
+
+
+def test_igor_verifies_a_correctly_reported_invoice_discrepancy(
+    monkeypatch, tmp_path
+):
+    tenant_id, requester_id, task, context, _manifest = _prepare(monkeypatch, tmp_path)
+    output = _extraction()
+    output["vat_amount"] = "211.00"
+    output["gross_amount"] = "1211.00"
+    monkeypatch.setattr(
+        business_runtime,
+        "_invoke_llm",
+        lambda agent, prompt, model_context: _fake_model(output),
+        raising=False,
+    )
+    result = business_runtime.run_invoice_verify(
+        tenant_id, requester_id, task, context
+    )
+    with SessionLocal() as db:
+        rows = db.query(EvidenceRecord).filter(
+            EvidenceRecord.tenant_id == tenant_id
+        ).order_by(EvidenceRecord.seq.asc()).all()
+    records = [{
+        "id": row.id,
+        "tenant_id": row.tenant_id,
+        "seq": row.seq,
+        "prev_hash": row.prev_hash,
+        "record_hash": row.record_hash,
+        "record_type": row.record_type,
+        "payload_json": row.payload_json,
+    } for row in rows]
+    document = json.loads(task)["document"]
+    expected = {
+        "tenant_id": tenant_id,
+        "order_id": context["order_id"],
+        "execution_job_id": context["execution_job_id"],
+        "request_hash": context["request_hash"],
+        "task_hash": context["task_hash"],
+        "requester_id": requester_id,
+        "service_id": "invoice.verify",
+        "service_version": "1.0.0",
+        "document_id": document["document_id"],
+        "document_sha256": document["sha256"],
+        "document_storage_version": result["business_result"]["document"]["storage_version"],
+        "model_profile_sha256": MODEL_PROFILE_SHA256,
+    }
+
+    verification = _verify(task, result["final_result"], records, expected, result["run_id"])
+
+    assert result["business_result"]["verification_status"] == "DISCREPANCY"
+    assert verification.status == "VERIFIED", verification
+    assert verification.checks["invoice_business_result"] is True
