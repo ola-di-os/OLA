@@ -144,6 +144,7 @@ def _ollama_model_metadata(model_name):
         "provider": "ollama",
         "name": model_name,
         "endpoint_scope": endpoint_scope,
+        "source_text_leaves_machine": endpoint_scope != "local_endpoint",
         "parameter_size": None,
         "parameter_count": None,
         "model_size_bytes": None,
@@ -371,6 +372,7 @@ def run_spike(
             "provider": provider_name,
             "name": configured_model,
             "endpoint_scope": "external_provider" if provider_name == "openai" else None,
+            "source_text_leaves_machine": mode == "real" and provider_name == "openai",
             "parameter_size": None,
             "parameter_count": None,
             "model_size_bytes": None,
@@ -568,14 +570,14 @@ def run_spike(
             business_runtime._invoke_llm = original_invoke
 
         total = len(prepared)
+        processed = len(results)
         correct = sum(1 for item in results if item["fully_correct"])
-        erroneous = total - correct
+        erroneous = processed - correct
         systematic = [
             {"field": field, "count": count}
             for field, count in sorted(field_mismatches.items())
             if count >= 3
         ]
-        processed = len(results)
         invoice_elapsed_values = [item["elapsed_seconds"] for item in results]
         summary = {
             "schema": "ola.invoice-spike-report.v1",
@@ -586,6 +588,7 @@ def run_spike(
             "model": model_metadata,
             "model_call_limit": effective_model_call_limit if mode == "real" else None,
             "model_call_count": model_call_state["count"],
+            "source_text_leaves_machine": model_metadata.get("source_text_leaves_machine"),
             "json_retry_count": sum(item["json_retry_count"] for item in results),
             "invoice_timing_seconds": [
                 {"case_id": item["case_id"], "seconds": item["elapsed_seconds"]}
