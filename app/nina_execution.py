@@ -1,6 +1,7 @@
 """Shared NINA execution service for public and paid-order entry points."""
 import hashlib
 import json
+import uuid
 
 from sqlalchemy import select
 
@@ -17,8 +18,11 @@ from .nina_igor import NinaIgorChain
 from .decision_report import build_decision_report
 
 
-def append_record(tenant_id, record_type, payload, *, deduplicate=False):
-    return append_evidence_atomic(tenant_id, record_type, payload, deduplicate=deduplicate)
+def append_record(tenant_id, record_type, payload, *, deduplicate=False, record_id=None):
+    return append_evidence_atomic(
+        tenant_id, record_type, payload,
+        deduplicate=deduplicate, record_id=record_id,
+    )
 
 
 def run_nina_task(tenant_id, requester_id, task_text, requested_tools, *, execution_context=None):
@@ -227,6 +231,15 @@ def run_nina_task(tenant_id, requester_id, task_text, requested_tools, *, execut
         report_business_result = invoice_business_result
         report_business_result_sha256 = report_digest
 
+    # Reserve the candidate row UUID before sealing the report. The UUID is
+    # not part of the V4 record-hash material; the candidate payload then binds
+    # the completed report digest. This avoids a digest cycle without changing
+    # the evidence schema, authenticated payload format, or Human Gate.
+    candidate_record_id = str(uuid.uuid4()) if invoice_service else None
+    report_evidence_ids = [record["id"] for record in run_record_dicts]
+    if candidate_record_id is not None:
+        report_evidence_ids.append(candidate_record_id)
+
     report = build_decision_report(
         task_id=nina_task.task_id,
         run_id=run_id,
@@ -235,7 +248,7 @@ def run_nina_task(tenant_id, requester_id, task_text, requested_tools, *, execut
         igor=igor_summary,
         replay={"status": replay_verification["status"], "events": replay, "verification": replay_verification},
         human_gate=terminal,
-        evidence_ids=[record["id"] for record in run_record_dicts],
+        evidence_ids=report_evidence_ids,
         human_approved=review.approved,
         human_actor=review.actor,
         human_reason=review.reason,
@@ -270,7 +283,10 @@ def run_nina_task(tenant_id, requester_id, task_text, requested_tools, *, execut
             "source_commit": runtime_commit or "UNKNOWN",
             **execution_context,
         },
+        record_id=candidate_record_id,
     )
+    if candidate_record_id is not None and candidate_record["id"] != candidate_record_id:
+        raise RuntimeError("decision candidate evidence id differs from the preallocated report reference")
     tip_hash = candidate_record["record_hash"]
 
     return {
