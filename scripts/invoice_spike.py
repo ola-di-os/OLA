@@ -257,6 +257,7 @@ def run_spike(
                     "model": "synthetic-fixture-v1",
                     "invocation_type": "test_mock",
                     "response_id": "fixture:" + source_hash,
+                    "response_id_kind": "fixture_fingerprint",
                     "prompt_digest": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
                     "output": output,
                 }
