@@ -1,0 +1,60 @@
+import json
+import sys
+from pathlib import Path
+
+from pypdf import PdfReader
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT_DIR = ROOT / "scripts"
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from invoice_spike_fixtures import generate_invoice_fixtures
+from invoice_spike import run_spike
+
+
+def test_synthetic_invoice_fixture_set_contains_24_text_layer_pdfs_and_expectations(
+    tmp_path,
+):
+    fixture_root = tmp_path / "invoices"
+    cases = generate_invoice_fixtures(fixture_root)
+
+    assert len(cases) == 24
+    pdfs = sorted((fixture_root / "pdf").glob("*.pdf"))
+    expected = sorted((fixture_root / "expected").glob("*.json"))
+    assert len(pdfs) == 24
+    assert len(expected) == 24
+    for pdf_path in pdfs:
+        reader = PdfReader(str(pdf_path), strict=True)
+        assert len(reader.pages) == 1
+        assert len((reader.pages[0].extract_text() or "").strip()) >= 40
+        expected_path = fixture_root / "expected" / (pdf_path.stem + ".json")
+        payload = json.loads(expected_path.read_text(encoding="utf-8"))
+        assert payload["case_id"] == pdf_path.stem
+        assert payload["expected_status"] in {"CONSISTENT", "DISCREPANCY", "UNRESOLVED"}
+
+
+def test_mock_spike_runs_each_pdf_through_encrypted_store_business_runtime_and_igor(
+    tmp_path,
+):
+    result = run_spike(
+        mode="mock",
+        fixtures_root=tmp_path / "fixtures",
+        work_dir=tmp_path / "work",
+        output_dir=tmp_path / "reports",
+        write_example_report=False,
+    )
+
+    assert result["total_invoices"] == 24
+    assert result["fully_correct_invoices"] == 24
+    assert result["invoices_with_errors"] == 0
+    assert result["expected_intentional_errors"] >= 8
+    assert result["intentional_errors_detected"] == result["expected_intentional_errors"]
+    assert result["false_alarms"] == 0
+    assert result["missed_intentional_errors"] == 0
+    assert result["igor_verified"] == 24
+    assert result["igor_blocked_or_failed"] == 0
+    assert result["model_evidence"] == "FIXTURE_MOCK_NOT_MODEL_QUALITY_EVIDENCE"
+    assert result["raw_invoice_content_included"] is False
+    assert result["raw_invoice_content_written_to_evidence"] is False
+    assert result["field_mismatches"] == {}

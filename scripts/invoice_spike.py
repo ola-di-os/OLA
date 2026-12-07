@@ -1,0 +1,479 @@
+#!/usr/bin/env python3
+"""Run the synthetic invoice corpus through the encrypted document store, Model A adapter and IGOR."""
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import secrets
+import subprocess
+import sys
+import tempfile
+import uuid
+from collections import Counter
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from invoice_spike_fixtures import generate_invoice_fixtures
+FIELD_MAP = {
+    "invoice_number": "invoice_number",
+    "supplier": "supplier_name",
+    "currency": "currency",
+    "net": "net_amount",
+    "vat_rate": "vat_rate_percent",
+    "vat": "vat_amount",
+    "gross": "gross_amount",
+}
+ERROR_FIELD_MAP = {
+    "duplicate_number": ("invoice_number",),
+    "future_invoice_date": ("date",),
+    "wrong_vat_amount": ("vat_amount",),
+    "wrong_gross_amount": ("gross_amount",),
+    "missing_invoice_number": ("invoice_number",),
+    "missing_supplier": ("supplier_name",),
+    "inconsistent_currency": ("currency",),
+    "line_items_do_not_sum": ("net_amount", "vat_amount", "gross_amount"),
+    "multiple_vat_rates": ("vat_rate_percent",),
+    "missing_vat_rate": ("vat_rate_percent",),
+}
+
+
+def _source_commit():
+    existing = os.getenv("OLA_RUNTIME_COMMIT", "").strip()
+    if len(existing) == 40 and all(char in "0123456789abcdef" for char in existing):
+        return existing
+    try:
+        value = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, stderr=subprocess.DEVNULL
+        ).strip()
+        if len(value) == 40 and all(char in "0123456789abcdef" for char in value):
+            return value
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "a" * 40  # explicit test-only fallback; never a production source attestation
+
+
+def _configure_document_store(mode: str, work_dir: Path):
+    os.environ["OLA_DOCUMENT_STORE_PATH"] = str(work_dir / "documents")
+    if mode == "mock":
+        key = secrets.token_bytes(32)
+        encoded = base64.urlsafe_b64encode(key).rstrip(b"=").decode("ascii")
+        os.environ["OLA_DOCUMENT_ENCRYPTION_KEYRING_JSON"] = json.dumps(
+            {"invoice-spike-ephemeral": encoded}, separators=(",", ":")
+        )
+        os.environ["OLA_DOCUMENT_ENCRYPTION_ACTIVE_KEY_ID"] = "invoice-spike-ephemeral"
+    else:
+        required = (
+            "OLA_DOCUMENT_ENCRYPTION_KEYRING_JSON",
+            "OLA_DOCUMENT_ENCRYPTION_ACTIVE_KEY_ID",
+        )
+        missing = [key for key in required if not os.getenv(key)]
+        if missing:
+            raise RuntimeError(
+                "real mode needs document encryption configuration: " + ", ".join(missing)
+            )
+
+
+def _validate_real_provider():
+    provider = os.getenv("OLA_LLM_PROVIDER", "openai").strip().lower()
+    if os.getenv("OLA_LLM_MODE", "").strip().lower() != "required":
+        raise RuntimeError("real mode requires OLA_LLM_MODE=required")
+    if provider == "openai":
+        missing = [
+            name for name in ("OPENAI_API_KEY", "OLA_LLM_MODEL")
+            if not os.getenv(name)
+        ]
+        if missing:
+            raise RuntimeError("real OpenAI mode is not configured: " + ", ".join(missing))
+    elif provider == "ollama":
+        if not os.getenv("OLA_LLM_MODEL") and not os.getenv("OLLAMA_MODEL"):
+            raise RuntimeError("real Ollama mode needs OLA_LLM_MODEL or OLLAMA_MODEL")
+    else:
+        raise RuntimeError("unsupported OLA_LLM_PROVIDER for invoice spike")
+
+
+def _records_for_tenant(tenant_id):
+    from app.database import SessionLocal
+    from app.models import EvidenceRecord
+    with SessionLocal() as db:
+        rows = db.query(EvidenceRecord).filter(
+            EvidenceRecord.tenant_id == tenant_id
+        ).order_by(EvidenceRecord.seq.asc()).all()
+    return [{
+        "id": row.id,
+        "tenant_id": row.tenant_id,
+        "seq": row.seq,
+        "prev_hash": row.prev_hash,
+        "record_hash": row.record_hash,
+        "record_type": row.record_type,
+        "payload_json": row.payload_json,
+    } for row in rows]
+
+
+def _same_value(actual, expected):
+    return actual == expected
+
+
+def run_spike(
+    *,
+    mode: str = "mock",
+    fixtures_root: Path | None = None,
+    work_dir: Path | None = None,
+    output_dir: Path | None = None,
+    write_example_report: bool = True,
+):
+    if mode not in {"mock", "real"}:
+        raise ValueError("mode must be mock or real")
+    if mode == "real":
+        _validate_real_provider()
+
+    fixtures_root = Path(fixtures_root or ROOT / "tests" / "fixtures" / "invoices")
+    cases = generate_invoice_fixtures(fixtures_root)
+
+    owns_temp = work_dir is None
+    temp_context = tempfile.TemporaryDirectory(prefix="ola_invoice_spike_") if owns_temp else None
+    if owns_temp:
+        work_dir = Path(temp_context.name)
+    else:
+        work_dir = Path(work_dir)
+        work_dir.mkdir(parents=True, exist_ok=True)
+
+    original_env = dict(os.environ)
+    original_invoke = None
+    try:
+        # A standalone CLI run gets its own SQLite database. In pytest, the
+        # conftest has already bound the modules to its isolated test database.
+        if "app.database" not in sys.modules:
+            os.environ.pop("OLA_DATABASE_URL", None)
+            os.environ.pop("DATABASE_URL", None)
+            os.environ["OLA_EG_DB_PATH"] = str(work_dir / "spike.sqlite3")
+        _configure_document_store(mode, work_dir)
+        os.environ["OLA_REQUIRE_BUILD_INFO"] = "0"
+        os.environ["OLA_RUNTIME_COMMIT"] = _source_commit()
+        if mode == "mock":
+            os.environ["OLA_INVOICE_SPIKE_MOCK"] = "1"
+        else:
+            os.environ.pop("OLA_INVOICE_SPIKE_MOCK", None)
+
+        # The spike deliberately refuses production/PostgreSQL targets. It creates
+        # only a synthetic tenant and local Evidence records; no checkout/payment runs.
+        from app.database import Base, SessionLocal, engine
+        from app.document_store import store_invoice_pdf
+        from app.igor import IgorVerifier
+        from app.invoice_contract import MODEL_PROFILE_SHA256, build_invoice_intent
+        from app.models import EvidenceRecord, Tenant
+        from app.runtime_provenance import runtime_source_commit
+
+        Base.metadata.create_all(bind=engine)
+        with SessionLocal() as db:
+            if db.bind.dialect.name != "sqlite":
+                raise RuntimeError(
+                    "invoice spike is restricted to an isolated SQLite test database"
+                )
+            tenant_id = str(uuid.uuid4())
+            requester_id = str(uuid.uuid4())
+            db.add(Tenant(id=tenant_id, name="synthetic-invoice-spike-" + tenant_id))
+            db.commit()
+
+        prepared = []
+        output_by_document_hash = {}
+        for case in cases:
+            case_id = case["case_id"]
+            pdf_path = fixtures_root / "pdf" / f"{case_id}.pdf"
+            expected_path = fixtures_root / "expected" / f"{case_id}.json"
+            source_pdf = pdf_path.read_bytes()
+            expected = json.loads(expected_path.read_text(encoding="utf-8"))
+            manifest = store_invoice_pdf(tenant_id, requester_id, source_pdf)
+            task = build_invoice_intent(manifest["document_id"], manifest["sha256"])
+            task_hash = hashlib.sha256(task.encode("utf-8")).hexdigest()
+            context = {
+                "order_id": str(uuid.uuid4()),
+                "execution_job_id": str(uuid.uuid4()),
+                "request_hash": task_hash,
+                "task_hash": task_hash,
+                "requester_id": requester_id,
+            }
+            output_by_document_hash[manifest["sha256"]] = expected["model_output"]
+            prepared.append((case_id, expected, manifest, task, context))
+
+        from app import business_runtime
+
+        original_invoke = business_runtime._invoke_llm
+        if mode == "mock":
+            def _fixture_model(agent, prompt, model_context):
+                source_hash = model_context.get("source_document_sha256")
+                fixture = output_by_document_hash.get(source_hash)
+                if fixture is None:
+                    raise RuntimeError("synthetic model fixture is missing for source PDF")
+                output = json.dumps(
+                    fixture, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+                )
+                return {
+                    "provider": "fixture",
+                    "model": "synthetic-fixture-v1",
+                    "invocation_type": "test_mock",
+                    "response_id": "fixture:" + source_hash,
+                    "prompt_digest": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+                    "output": output,
+                }
+            business_runtime._invoke_llm = _fixture_model
+
+        results = []
+        field_mismatches = Counter()
+        detected_errors_by_field = Counter()
+        field_error_cases = {}
+        intentional_detected = 0
+        false_alarms = 0
+        missed_errors = 0
+        sample_report = None
+        igor_verified = 0
+        igor_blocked = 0
+
+        for case_id, expected, manifest, task, context in prepared:
+            runtime_result = None
+            igor_status = "NOT_RUN"
+            observed_status = "BLOCKED"
+            actual_fields = {}
+            report_built = False
+            try:
+                from app.business_runtime import run_invoice_verify
+                runtime_result = run_invoice_verify(
+                    tenant_id, requester_id, task, context
+                )
+                business = runtime_result["business_result"]
+                observed_status = business["verification_status"]
+                actual_fields = {
+                    "invoice_number": business["invoice"]["invoice_number"],
+                    "supplier_name": business["invoice"]["supplier_name"],
+                    "currency": business["invoice"]["currency"],
+                    "net_amount": business["invoice"]["net_amount"],
+                    "vat_rate_percent": business["invoice"]["vat_rate_percent"],
+                    "vat_amount": business["invoice"]["vat_amount"],
+                    "gross_amount": business["invoice"]["gross_amount"],
+                }
+
+                document_ref = json.loads(task)["document"]
+                expected_context = {
+                    "tenant_id": tenant_id,
+                    "order_id": context["order_id"],
+                    "execution_job_id": context["execution_job_id"],
+                    "request_hash": context["request_hash"],
+                    "task_hash": context["task_hash"],
+                    "requester_id": requester_id,
+                    "service_id": "invoice.verify",
+                    "service_version": "1.0.0",
+                    "document_id": document_ref["document_id"],
+                    "document_sha256": document_ref["sha256"],
+                    "document_storage_version": manifest["storage_version"],
+                    "model_profile_sha256": MODEL_PROFILE_SHA256,
+                }
+                execution = runtime_result["execution"][0]
+                verification = IgorVerifier().verify_records(
+                    _records_for_tenant(tenant_id),
+                    runtime_source_commit(),
+                    task,
+                    runtime_result["final_result"],
+                    expected_provider=execution["provider"],
+                    expected_model=execution["model"],
+                    expected_run_id=runtime_result["run_id"],
+                    expected_context=expected_context,
+                )
+                igor_status = verification.status
+                if igor_status == "VERIFIED":
+                    igor_verified += 1
+                    from app.decision_report import build_decision_report
+                    report = build_decision_report(
+                        task_id="spike-" + case_id,
+                        run_id=runtime_result["run_id"],
+                        task=task,
+                        nina={
+                            "status": "VERIFIED",
+                            "provider": execution["provider"],
+                            "model": execution["model"],
+                            "invocation_type": execution["invocation_type"],
+                        },
+                        igor={
+                            "status": verification.status,
+                            "reason": verification.reason,
+                            "checks": verification.checks,
+                        },
+                        replay={"status": "UNKNOWN"},
+                        human_gate={"status": "REVIEW_REQUIRED"},
+                        evidence_ids=runtime_result["evidence_ids"],
+                        human_approved=False,
+                        human_actor="",
+                        human_reason="Synthetic spike does not approve or release reports.",
+                        business_result=runtime_result["final_result"],
+                        business_result_sha256=runtime_result["business_result_sha256"],
+                    )
+                    report_built = (
+                        report["business_result"] is runtime_result["final_result"]
+                        and report["business_result_sha256"]
+                        == runtime_result["business_result_sha256"]
+                    )
+                    if case_id == "invoice-003":
+                        sample_report = report
+                else:
+                    igor_blocked += 1
+            except Exception as exc:
+                igor_status = "ERROR:" + type(exc).__name__
+
+            expected_fields = expected["expected_fields"]
+            mismatch = []
+            for field, expected_key in FIELD_MAP.items():
+                target = expected_fields.get(expected_key)
+                actual = actual_fields.get(expected_key)
+                if not _same_value(actual, target):
+                    mismatch.append(field)
+                    field_mismatches[field] += 1
+            field_error_cases[case_id] = mismatch
+
+            expected_status = expected["expected_status"]
+            correctly_classified = observed_status == expected_status
+            fully_correct = (
+                runtime_result is not None
+                and igor_status == "VERIFIED"
+                and correctly_classified
+                and not mismatch
+                and report_built
+            )
+            if expected["intentional_error"]:
+                if observed_status in {"DISCREPANCY", "UNRESOLVED"} and igor_status == "VERIFIED":
+                    intentional_detected += 1
+                    for field in ERROR_FIELD_MAP.get(expected.get("error_kind"), ()):
+                        detected_errors_by_field[field] += 1
+                if observed_status == "CONSISTENT":
+                    missed_errors += 1
+            elif expected_status == "CONSISTENT" and observed_status != "CONSISTENT":
+                false_alarms += 1
+
+            results.append({
+                "case_id": case_id,
+                "expected_status": expected_status,
+                "observed_status": observed_status,
+                "igor_status": igor_status,
+                "field_mismatches": mismatch,
+                "report_contains_igor_result": report_built,
+                "fully_correct": fully_correct,
+                "intentional_error": bool(expected["intentional_error"]),
+                "error_kind": expected.get("error_kind"),
+            })
+
+        if original_invoke is not None:
+            business_runtime._invoke_llm = original_invoke
+
+        total = len(prepared)
+        correct = sum(1 for item in results if item["fully_correct"])
+        erroneous = total - correct
+        systematic = [
+            {"field": field, "count": count}
+            for field, count in sorted(field_mismatches.items())
+            if count >= 3
+        ]
+        summary = {
+            "schema": "ola.invoice-spike-report.v1",
+            "mode": mode,
+            "model_evidence": (
+                "FIXTURE_MOCK_NOT_MODEL_QUALITY_EVIDENCE"
+                if mode == "mock" else "REAL_PROVIDER_INVOCATION"
+            ),
+            "execution_scope": (
+                "encrypted PDF intake -> business_runtime -> independent IGOR -> decision_report payload"
+            ),
+            "not_executed": [
+                "Stripe checkout and payment",
+                "paid-order worker and Human Gate",
+                "signed customer report review/release/delivery",
+                "PostgreSQL-specific execution path",
+            ],
+            "total_invoices": total,
+            "fully_correct_invoices": correct,
+            "invoices_with_errors": erroneous,
+            "expected_intentional_errors": sum(1 for case in cases if case["expected"]["intentional_error"]),
+            "intentional_errors_detected": intentional_detected,
+            "false_alarms": false_alarms,
+            "missed_intentional_errors": missed_errors,
+            "igor_verified": igor_verified,
+            "igor_blocked_or_failed": igor_blocked,
+            "field_mismatches": dict(sorted(field_mismatches.items())),
+            "detected_errors_by_field": dict(sorted(detected_errors_by_field.items())),
+            "systematic_field_patterns_at_3_or_more": systematic,
+            "case_results": results,
+            "raw_invoice_content_included": False,
+            "raw_invoice_content_written_to_evidence": False,
+            "source_commit": runtime_source_commit(),
+        }
+
+        output_dir = Path(output_dir or ROOT / "reports" / "invoice-spike")
+        output_dir.mkdir(parents=True, exist_ok=True)
+        report_path = output_dir / f"invoice-spike-{mode}.json"
+        report_path.write_text(
+            json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        if sample_report is not None and write_example_report:
+            example_dir = ROOT / "docs" / "invoice-pilot" / "examples"
+            example_dir.mkdir(parents=True, exist_ok=True)
+            (example_dir / "synthetic-customer-report.json").write_text(
+                json.dumps(sample_report, indent=2, sort_keys=True, ensure_ascii=True) + "\n",
+                encoding="utf-8",
+            )
+        return summary
+    finally:
+        if original_invoke is not None:
+            from app import business_runtime
+            business_runtime._invoke_llm = original_invoke
+        os.environ.clear()
+        os.environ.update(original_env)
+        if temp_context is not None:
+            temp_context.cleanup()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mode", choices=("mock", "real"), default="mock")
+    parser.add_argument(
+        "--fixtures-dir",
+        type=Path,
+        default=ROOT / "tests" / "fixtures" / "invoices",
+    )
+    parser.add_argument(
+        "--work-dir",
+        type=Path,
+        default=None,
+        help="keep encrypted working files here; defaults to a temporary directory",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=ROOT / "reports" / "invoice-spike",
+    )
+    args = parser.parse_args()
+    try:
+        result = run_spike(
+            mode=args.mode,
+            fixtures_root=args.fixtures_dir,
+            work_dir=args.work_dir,
+            output_dir=args.output_dir,
+        )
+    except Exception as exc:
+        print(json.dumps({
+            "mode": args.mode,
+            "status": "BLOCKED",
+            "reason_code": type(exc).__name__,
+            "detail": str(exc),
+        }, sort_keys=True))
+        return 2
+    print(json.dumps(result, sort_keys=True))
+    return 0 if result["fully_correct_invoices"] == result["total_invoices"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
