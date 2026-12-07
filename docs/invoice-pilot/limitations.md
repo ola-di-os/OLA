@@ -13,3 +13,4 @@
 11. **Database coverage:** the synthetic spike runs against isolated SQLite. PostgreSQL-specific tests may be skipped when OLA_TEST_POSTGRES_URL is not configured; a complete paid-order PostgreSQL end-to-end path is not demonstrated.
 12. **Provider quality:** fixture/mock outputs are controlled inputs. Only the --mode real run with a configured provider can measure actual extraction quality.
 13. **No payment action:** invoice verification never authorizes or triggers payment.
+14. **Complex-table semantics not yet established:** IGOR checks that each cited quote exists in the source PDF and contains the extracted value, but a real-model test is still needed to prove that similar amounts in dense multi-column tables are mapped to the correct row and column. The mock fixture supplies the intended extraction and cannot prove that semantic mapping.
