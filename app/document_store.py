@@ -302,3 +302,63 @@ def get_invoice_document(tenant_id, owner_id, document_id, expected_sha256):
     if page_count != manifest.get("page_count"):
         raise DocumentStoreError("stored PDF page count changed")
     return {"metadata": manifest, "pages": pages}
+
+
+MAX_OWNER_DUPLICATE_SCAN_DOCUMENTS = 100
+
+
+def find_duplicate_invoice_number(tenant_id, owner_id, document_id, invoice_number):
+    """Find an exact invoice-number occurrence in another encrypted source PDF.
+
+    The scan is restricted to this tenant and document owner. It returns True
+    for a possible duplicate, False when the bounded scan is complete, and
+    None when the scan cannot be completed safely. No invoice number is
+    persisted or logged.
+    """
+    try:
+        normalized_owner = str(uuid.UUID(owner_id))
+        normalized_document = str(uuid.UUID(document_id))
+    except (TypeError, ValueError, AttributeError):
+        raise DocumentStoreError("document or owner identity is invalid") from None
+    if normalized_owner != owner_id or normalized_document != document_id:
+        raise DocumentStoreError("document and owner identities must be canonical")
+    if not isinstance(invoice_number, str) or not invoice_number.strip() or len(invoice_number) > 300:
+        raise DocumentStoreError("invoice number is invalid")
+
+    directory = _tenant_dir(tenant_id)
+    candidates = []
+    for manifest_path in sorted(directory.glob("*.json")):
+        try:
+            manifest_bytes = _read_regular_file(manifest_path, 16 * 1024)
+            manifest = json.loads(manifest_bytes.decode("utf-8"))
+        except (DocumentStoreError, OSError, UnicodeError, ValueError, TypeError):
+            return None
+        if (
+            not isinstance(manifest, dict)
+            or canonical_json(manifest).encode("utf-8") != manifest_bytes
+            or manifest.get("tenant_id") != tenant_id
+            or not isinstance(manifest.get("document_id"), str)
+            or not isinstance(manifest.get("owner_id"), str)
+        ):
+            return None
+        if manifest.get("owner_id") != owner_id or manifest.get("document_id") == document_id:
+            continue
+        candidates.append(manifest)
+        if len(candidates) > MAX_OWNER_DUPLICATE_SCAN_DOCUMENTS:
+            return None
+
+    needle = " ".join(invoice_number.split()).casefold()
+    duplicate_pattern = re.compile(
+        r"(?<![a-z0-9])" + re.escape(needle) + r"(?![a-z0-9])"
+    )
+    for manifest in candidates:
+        try:
+            stored = get_invoice_document(
+                tenant_id, owner_id, manifest["document_id"], manifest["sha256"]
+            )
+        except (DocumentStoreError, KeyError, TypeError):
+            return None
+        source = " ".join(" ".join(page.split()) for page in stored["pages"]).casefold()
+        if duplicate_pattern.search(source):
+            return True
+    return False

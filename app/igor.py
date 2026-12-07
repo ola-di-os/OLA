@@ -1,10 +1,12 @@
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 import re
 
 from .igor_evidence_verifier import verify_chain, trusted_record, is_privileged_type
 from .hashchain import canonical_json
+from .invoice_contract import detect_multiple_vat_rates, source_value_supported
 
 
 @dataclass(frozen=True)
@@ -25,7 +27,9 @@ class IgorVerifier:
     def _verify_invoice_business_result(self, result, context):
         from datetime import date
         from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-        from .document_store import DocumentStoreError, get_invoice_document
+        from .document_store import (
+            DocumentStoreError, get_invoice_document, find_duplicate_invoice_number,
+        )
 
         if not isinstance(result, dict) or result.get("schema") != "ola.invoice-business-result.v1":
             raise ValueError("business result schema is invalid")
@@ -45,7 +49,14 @@ class IgorVerifier:
         model = result.get("model")
         if (
             not isinstance(model, dict)
-            or model.get("invocation_type") != "real_llm"
+            or not (
+                model.get("invocation_type") == "real_llm"
+                or (
+                    os.getenv("OLA_INVOICE_SPIKE_MOCK") == "1"
+                    and model.get("invocation_type") == "test_mock"
+                    and model.get("provider") == "fixture"
+                )
+            )
             or model.get("profile_sha256") != context.get("model_profile_sha256")
             or not isinstance(model.get("provider"), str) or not model["provider"].strip()
             or not isinstance(model.get("model"), str) or not model["model"].strip()
@@ -84,7 +95,9 @@ class IgorVerifier:
                 independent_unresolved.append("invoice date is malformed")
             else:
                 try:
-                    date.fromisoformat(invoice["invoice_date"])
+                    parsed_invoice_date = date.fromisoformat(invoice["invoice_date"])
+                    if parsed_invoice_date > date.today():
+                        independent_findings.append("invoice date is in the future")
                 except ValueError:
                     independent_findings.append("invoice date is not a valid ISO date")
 
@@ -129,6 +142,9 @@ class IgorVerifier:
                 if not gross_matches:
                     independent_findings.append("reported gross amount differs from independent recomputation")
 
+        if detect_multiple_vat_rates(stored["pages"]):
+            independent_unresolved.append("multiple VAT rates are not supported by invoice service v1")
+
         source_refs = result.get("source_refs")
         if not isinstance(source_refs, list) or not source_refs:
             raise ValueError("source field citations are missing")
@@ -168,12 +184,38 @@ class IgorVerifier:
                 raise ValueError("source citation quote does not resolve against the original PDF")
             if field in required_fields:
                 value = required_values[field]
-                if " ".join(value.split()).casefold() not in normalized_quote.casefold():
+                if not source_value_supported(value, quote):
                     raise ValueError("source citation does not support extracted value for " + field)
                 cited_fields.add(field)
             line_references[field] = normalized_quote
         if not required_fields.issubset(cited_fields):
             raise ValueError("one or more extracted fields lack source citations")
+
+        for field in ("invoice_number", "supplier_name"):
+            value = invoice.get(field)
+            if not isinstance(value, str) or not value.strip():
+                independent_unresolved.append("missing or invalid field:" + field)
+
+        if isinstance(invoice.get("currency"), str):
+            line_currency_codes = {
+                code
+                for field, quote in line_references.items()
+                if field.startswith("line_item_")
+                for code in re.findall(r"\b(?:EUR|PLN|USD|GBP)\b", quote)
+            }
+            if any(code != invoice["currency"] for code in line_currency_codes):
+                independent_findings.append("line item currency differs from invoice currency")
+
+        invoice_number = invoice.get("invoice_number")
+        if isinstance(invoice_number, str) and invoice_number.strip():
+            duplicate_state = find_duplicate_invoice_number(
+                context["tenant_id"], context["requester_id"],
+                context["document_id"], invoice_number,
+            )
+            if duplicate_state is True:
+                independent_unresolved.append("invoice number appears in another stored source document")
+            elif duplicate_state is None:
+                independent_unresolved.append("duplicate invoice scan could not be completed")
 
         inconsistencies = result.get("inconsistencies")
         unresolved = result.get("unresolved_items")
@@ -210,9 +252,11 @@ class IgorVerifier:
             reference = line_references.get("line_item_" + str(index))
             if reference is None:
                 raise ValueError("invoice line item lacks a source citation")
-            for value in [description, line.get("net_amount"), line.get("vat_amount"), line.get("gross_amount")]:
-                if not isinstance(value, str) or " ".join(value.split()).casefold() not in reference.casefold():
-                    raise ValueError("line-item citation does not support extracted value")
+            if not isinstance(description, str) or " ".join(description.split()).casefold() not in reference.casefold():
+                raise ValueError("line-item citation does not support extracted description")
+            for value in [line.get("net_amount"), line.get("vat_amount"), line.get("gross_amount")]:
+                if not isinstance(value, str) or not source_value_supported(value, reference):
+                    raise ValueError("line-item citation does not support extracted amount")
             expected_line_gross = (line_amounts[0] + line_amounts[1]).quantize(
                 Decimal("0.01"), rounding=ROUND_HALF_UP
             )
@@ -416,9 +460,13 @@ class IgorVerifier:
             )
         ]
         if expected_provider is not None:
+            expected_invocation_type = (
+                "test_mock" if os.getenv("OLA_INVOICE_SPIKE_MOCK") == "1"
+                and expected_provider == "fixture" else "real_llm"
+            )
             checks["provider"] = bool(runtime_provenance_payloads) and all(
                 payload.get("provider") == expected_provider
-                and payload.get("invocation_type") == "real_llm"
+                and payload.get("invocation_type") == expected_invocation_type
                 for payload in runtime_provenance_payloads
             )
             if not checks["provider"]:

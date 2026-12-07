@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 import uuid
+from decimal import Decimal, InvalidOperation
 
 from .hashchain import canonical_json
 
@@ -97,3 +98,93 @@ def build_invoice_intent(document_id, document_sha256):
     task = canonical_json(value)
     parse_invoice_intent(task)
     return task
+
+
+_SOURCE_NUMBER_RE = re.compile(
+    r"(?<![A-Za-z0-9])[-+]?(?:\d{1,3}(?:[ \u00a0.,]\d{3})+|\d+)(?:[,.]\d{1,4})?(?![A-Za-z0-9])"
+)
+
+
+def _source_decimal(token):
+    """Parse common invoice number formats without changing the source quote."""
+    raw = str(token).replace("\u00a0", " ").strip().replace(" ", "")
+    if not raw:
+        return None
+    if "," in raw and "." in raw:
+        decimal_separator = "," if raw.rfind(",") > raw.rfind(".") else "."
+        integer_part, fraction = raw.rsplit(decimal_separator, 1)
+        integer_part = integer_part.replace(",", "").replace(".", "")
+        normalized = integer_part + "." + fraction
+    elif "," in raw or "." in raw:
+        separator = "," if "," in raw else "."
+        parts = raw.split(separator)
+        if len(parts) == 2:
+            prefix, suffix = parts
+            # A three-digit final group after a short integer is treated as
+            # a thousands separator; invoice currency values normally end in 1-2 decimals.
+            if len(suffix) == 3 and len(prefix.lstrip("+-")) <= 3:
+                normalized = prefix + suffix
+            else:
+                normalized = prefix + "." + suffix
+        else:
+            suffix = parts[-1]
+            if len(suffix) in (1, 2, 4):
+                normalized = "".join(parts[:-1]) + "." + suffix
+            else:
+                normalized = "".join(parts)
+    else:
+        normalized = raw
+    try:
+        value = Decimal(normalized)
+    except InvalidOperation:
+        return None
+    return value if value.is_finite() else None
+
+
+def detect_multiple_vat_rates(pages):
+    """Return true when source text explicitly declares more than one VAT rate."""
+    if not isinstance(pages, list):
+        return False
+    rates = set()
+    for page in pages:
+        if not isinstance(page, str):
+            continue
+        for line in page.splitlines():
+            folded = line.casefold()
+            if not any(token in folded for token in ("vat", "tva", "iva", "tax rate", "taxe")):
+                continue
+            for match in re.finditer(r"(?<!\d)(\d{1,2}(?:[.,]\d{1,2})?)\s*%", line):
+                raw = match.group(1).replace(",", ".")
+                try:
+                    rate = Decimal(raw)
+                except InvalidOperation:
+                    continue
+                if rate.is_finite() and Decimal("0") <= rate <= Decimal("100"):
+                    rates.add(rate.normalize())
+    return len(rates) > 1
+
+
+def source_value_supported(value, source_quote):
+    """Check a canonical model value against a literal source quote.
+
+    Exact text is preferred. Decimal equivalence is used only when the model
+    value is itself a decimal string, allowing 1 234,50 and 1,234.50 to
+    support a normalized value of 1234.50 without rewriting the PDF text.
+    """
+    if not isinstance(value, str) or not isinstance(source_quote, str):
+        return False
+    normalized_value = " ".join(value.split()).casefold()
+    normalized_quote = " ".join(source_quote.split()).casefold()
+    if normalized_value and normalized_value in normalized_quote:
+        return True
+    try:
+        target = Decimal(value)
+    except InvalidOperation:
+        return False
+    if not target.is_finite():
+        return False
+    for match in _SOURCE_NUMBER_RE.finditer(source_quote):
+        candidate = _source_decimal(match.group(0))
+        if candidate is not None and candidate == target:
+            return True
+    return False

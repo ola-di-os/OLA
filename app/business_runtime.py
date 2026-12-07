@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import re
 import uuid
 from datetime import date
@@ -10,8 +11,11 @@ from sqlalchemy import select
 from .database import SessionLocal, append_evidence_atomic
 from .hashchain import canonical_json
 from .agent_runtime import _invoke_llm
-from .document_store import DocumentStoreError, get_invoice_document
-from .invoice_contract import MODEL_PROFILE, MODEL_PROFILE_SHA256, SERVICE_ID, SERVICE_VERSION, parse_invoice_intent
+from .document_store import DocumentStoreError, get_invoice_document, find_duplicate_invoice_number
+from .invoice_contract import (
+    MODEL_PROFILE, MODEL_PROFILE_SHA256, SERVICE_ID, SERVICE_VERSION,
+    detect_multiple_vat_rates, parse_invoice_intent, source_value_supported,
+)
 from .runtime_provenance import runtime_source_commit
 from .igor_evidence_verifier import verify_chain, trusted_record
 from .models import EvidenceRecord
@@ -264,7 +268,7 @@ def _invoice_source_references(extracted, pages):
             if not isinstance(value, str) or not value.strip():
                 unresolved.append("source-backed value is missing for " + field)
                 continue
-            if " ".join(value.split()).casefold() not in normalized_quote.casefold():
+            if not source_value_supported(value, quote):
                 unresolved.append("source quote does not support extracted value for " + field)
                 continue
         cited.add(field)
@@ -447,12 +451,20 @@ def run_invoice_verify(tenant_id, requester_id, task, execution_context):
         "source_document_sha256": stored["metadata"]["sha256"],
     }
     model = _invoke_llm("codeact", model_prompt, model_context)
+    spike_mock_enabled = os.getenv("OLA_INVOICE_SPIKE_MOCK") == "1"
+    real_invocation = isinstance(model, dict) and model.get("invocation_type") == "real_llm"
+    test_mock_invocation = (
+        spike_mock_enabled
+        and isinstance(model, dict)
+        and model.get("invocation_type") == "test_mock"
+        and model.get("provider") == "fixture"
+    )
     if (
         not isinstance(model, dict)
-        or model.get("invocation_type") != "real_llm"
+        or not (real_invocation or test_mock_invocation)
         or not isinstance(model.get("provider"), str)
         or not model["provider"].strip()
-        or model["provider"].lower() in {"local", "deterministic"}
+        or (not test_mock_invocation and model["provider"].lower() in {"local", "deterministic"})
         or not isinstance(model.get("model"), str)
         or not model["model"].strip()
         or not isinstance(model.get("response_id"), str)
@@ -479,7 +491,9 @@ def run_invoice_verify(tenant_id, requester_id, task, execution_context):
             unresolved.append("invoice date is malformed")
         else:
             try:
-                date.fromisoformat(invoice_date)
+                parsed_invoice_date = date.fromisoformat(invoice_date)
+                if parsed_invoice_date > date.today():
+                    inconsistencies.append("invoice date is in the future")
             except ValueError:
                 inconsistencies.append("invoice date is not a valid ISO date")
 
@@ -495,6 +509,29 @@ def run_invoice_verify(tenant_id, requester_id, task, execution_context):
 
     source_references, reference_errors = _invoice_source_references(extracted, stored["pages"])
     unresolved.extend(reference_errors)
+    if detect_multiple_vat_rates(stored["pages"]):
+        unresolved.append("multiple VAT rates are not supported by invoice service v1")
+
+    if isinstance(currency, str) and currency.strip():
+        line_currency_codes = {
+            code
+            for reference in source_references
+            if reference["field"].startswith("line_item_")
+            for code in re.findall(r"\b(?:EUR|PLN|USD|GBP)\b", reference["quote"])
+        }
+        if any(code != currency for code in line_currency_codes):
+            inconsistencies.append("line item currency differs from invoice currency")
+
+    invoice_number = extracted.get("invoice_number")
+    if isinstance(invoice_number, str) and invoice_number.strip():
+        duplicate_state = find_duplicate_invoice_number(
+            tenant_id, requester_id, stored["metadata"]["document_id"], invoice_number
+        )
+        if duplicate_state is True:
+            unresolved.append("invoice number appears in another stored source document")
+        elif duplicate_state is None:
+            unresolved.append("duplicate invoice scan could not be completed")
+
     calculations, line_items = _invoice_calculations(extracted, inconsistencies, unresolved)
     inconsistencies = sorted(set(inconsistencies))
     unresolved = sorted(set(unresolved))
@@ -636,7 +673,7 @@ def run_invoice_verify(tenant_id, requester_id, task, execution_context):
         "service_id": SERVICE_ID,
         "service_version": SERVICE_VERSION,
         "invocation_type": model["invocation_type"],
-        "real_llm_invoked": True,
+        "real_llm_invoked": model["invocation_type"] == "real_llm",
         "llm_invocations": 1,
         "response_ids": [model["response_id"]],
         "evidence_count": 1,
