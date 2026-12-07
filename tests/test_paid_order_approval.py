@@ -565,7 +565,8 @@ def test_checkout_webhook_success_redirect_does_not_accept_api_key_as_human_appr
     approver_id = str(uuid.uuid4())
     requester_key = f"full-flow-requester-{uuid.uuid4()}"
     approver_key = f"full-flow-approver-{uuid.uuid4()}"
-    task = "Verify a synthetic customer workflow and produce an evidence report."
+    from app.invoice_contract import build_invoice_intent
+    task = build_invoice_intent(str(uuid.uuid4()), "a" * 64)
     session_id = f"cs_test_{uuid.uuid4().hex}"
     with SessionLocal() as db:
         db.add(Tenant(id=tenant_id, name="full-paid-order-flow"))

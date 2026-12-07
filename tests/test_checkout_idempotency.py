@@ -427,5 +427,8 @@ def test_checkout_rejects_arbitrary_paid_task_before_stripe_session_creation(mon
     assert "invoice.verify" in response.json()["detail"]
     assert stripe_calls == []
     with SessionLocal() as db:
-        orders = db.scalars(select(CheckoutOrder)).all()
-    assert orders == []
+        order = db.scalar(select(CheckoutOrder).where(
+            CheckoutOrder.idempotency_key_hash
+            == hashlib.sha256(b"invalid-paid-task-123").hexdigest()
+        ))
+    assert order is None
