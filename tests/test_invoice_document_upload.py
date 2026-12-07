@@ -8,6 +8,7 @@ from app.api_key_hashing import api_key_fingerprint
 from app.database import SessionLocal
 from app.main import app
 from app.models import ApiKey, EvidenceRecord, Tenant
+from app.document_store import find_duplicate_invoice_number, store_invoice_pdf
 
 
 def _build_pdf(vat_amount="210.00", gross_amount="1210.00"):
@@ -113,3 +114,31 @@ def test_document_upload_stores_encrypted_original_and_returns_bound_intent(monk
             EvidenceRecord.tenant_id == tenant_id
         ).all()
     assert evidence == []
+
+
+
+def test_duplicate_invoice_number_scan_is_limited_to_same_tenant_and_owner(
+    monkeypatch, tmp_path
+):
+    tenant_id = str(uuid.uuid4())
+    owner_one = str(uuid.uuid4())
+    owner_two = str(uuid.uuid4())
+    monkeypatch.setenv("OLA_DOCUMENT_STORE_PATH", str(tmp_path))
+    monkeypatch.setenv("OLA_DOCUMENT_ENCRYPTION_KEYRING_JSON", _document_keyring())
+    monkeypatch.setenv("OLA_DOCUMENT_ENCRYPTION_ACTIVE_KEY_ID", "doc-test-1")
+
+    with SessionLocal() as db:
+        db.add(Tenant(id=tenant_id, name="invoice-duplicate-owner-scope-test"))
+        db.commit()
+
+    first = store_invoice_pdf(tenant_id, owner_one, _build_pdf())
+    duplicate = store_invoice_pdf(tenant_id, owner_one, _build_pdf())
+    other_owner = store_invoice_pdf(tenant_id, owner_two, _build_pdf())
+
+    assert find_duplicate_invoice_number(
+        tenant_id, owner_one, first["document_id"], "TEST-INV-001"
+    ) is True
+    assert find_duplicate_invoice_number(
+        tenant_id, owner_two, other_owner["document_id"], "TEST-INV-001"
+    ) is False
+    assert duplicate["owner_id"] == owner_one
