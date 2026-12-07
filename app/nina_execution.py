@@ -18,7 +18,9 @@ from .nina_igor import NinaIgorChain
 from .decision_report import build_decision_report
 
 
-def append_record(tenant_id, record_type, payload, *, deduplicate=False, record_id=None):
+def append_record(
+    tenant_id, record_type, payload, *, deduplicate=False, record_id=None,
+):
     return append_evidence_atomic(
         tenant_id, record_type, payload,
         deduplicate=deduplicate, record_id=record_id,
