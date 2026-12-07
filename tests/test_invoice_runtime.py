@@ -75,7 +75,7 @@ def _prepare(monkeypatch, tmp_path, pdf_content=None):
     return tenant_id, requester_id, task, context, manifest
 
 
-def _fake_model(output, **overrides):
+def _fake_model(extraction, **overrides):
     result = {
         "provider": "openai",
         "model": "ci-invoice-model-2026-12",
@@ -83,7 +83,7 @@ def _fake_model(output, **overrides):
         "response_id": "resp_invoice_runtime_contract_001",
         "response_id_kind": "provider_response_id",
         "prompt_digest": "b" * 64,
-        "output": json.dumps(output, sort_keys=True, separators=(",", ":")),
+        "output": json.dumps(extraction, sort_keys=True, separators=(",", ":")),
     }
     result.update(overrides)
     return result
