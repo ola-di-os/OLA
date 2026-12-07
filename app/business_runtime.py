@@ -504,7 +504,10 @@ def run_invoice_verify(tenant_id, requester_id, task, execution_context):
             or not (real_invocation or test_mock_invocation)
             or not isinstance(model.get("provider"), str)
             or not model["provider"].strip()
-            or (not test_mock_invocation and model["provider"].lower() in {"local", "deterministic"})
+            or (
+                not test_mock_invocation
+                and model["provider"].lower() in {"fixture", "local", "deterministic"}
+            )
             or not isinstance(model.get("model"), str)
             or not model["model"].strip()
             or not isinstance(model.get("response_id"), str)
