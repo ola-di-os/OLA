@@ -598,6 +598,9 @@ def run_spike(
             "model_call_count": model_call_state["count"],
             "source_text_leaves_machine": model_metadata.get("source_text_leaves_machine"),
             "json_retry_count": sum(item["json_retry_count"] for item in results),
+            "invoice_timing_scope": (
+                "business_runtime + IGOR + decision_report construction; excludes PDF upload and model metadata lookup"
+            ),
             "invoice_timing_seconds": [
                 {"case_id": item["case_id"], "seconds": item["elapsed_seconds"]}
                 for item in results
