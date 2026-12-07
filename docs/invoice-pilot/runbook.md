@@ -14,7 +14,7 @@ From the repository root:
 
     python scripts/invoice_spike.py --mode mock
 
-This command materializes 24 fictional, text-layer PDF files under tests/fixtures/invoices/pdf/ and an individual expected-result JSON file under tests/fixtures/invoices/expected/ for every PDF. It then stores each PDF using the same AES-256-GCM encrypted document-store function used by the application, invokes business_runtime, validates source citations and arithmetic through IGOR, and builds the customer decision-report payload.
+This command materializes 24 fictional, text-layer PDF files under tests/fixtures/invoices/pdf/ and an individual expected-result JSON file under tests/fixtures/invoices/expected/ for every PDF. It then creates a temporary requester API identity in the isolated SQLite test database and sends each PDF through the existing authenticated HTTP POST /documents endpoint. The endpoint returns the canonical checkout_task bound to the uploaded PDF; the runner uses that exact task for business_runtime, IGOR source/arithmetic validation and customer decision-report payload construction. No checkout or payment endpoint is called.
 
 Mock mode creates an ephemeral AES-256 document key in process memory, uses a local temporary document store and does not call an LLM provider. It does not run Stripe, Human Gate, signed report approval, release or delivery.
 
