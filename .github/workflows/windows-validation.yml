@@ -3,8 +3,22 @@ name: OLA Windows Validation
 on:
   push:
     branches: ["**"]
+    paths:
+      - "app/**"
+      - "tests/**"
+      - "contract_tests/**"
+      - "requirements*.txt"
+      - "pyproject.toml"
+      - ".github/workflows/windows-validation.yml"
   pull_request:
     branches: ["**"]
+    paths:
+      - "app/**"
+      - "tests/**"
+      - "contract_tests/**"
+      - "requirements*.txt"
+      - "pyproject.toml"
+      - ".github/workflows/windows-validation.yml"
 
 permissions:
   contents: read
