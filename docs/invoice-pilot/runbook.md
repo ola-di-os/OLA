@@ -14,7 +14,13 @@ From the repository root:
 
     python scripts/invoice_spike.py --mode mock
 
-This command materializes 24 fictional, text-layer PDF files under tests/fixtures/invoices/pdf/ and an individual expected-result JSON file under tests/fixtures/invoices/expected/ for every PDF. It then creates a temporary requester API identity in the isolated SQLite test database and sends each PDF through the existing authenticated HTTP POST /documents endpoint. The endpoint returns the canonical checkout_task bound to the uploaded PDF; the runner uses that exact task for business_runtime, IGOR source/arithmetic validation and customer decision-report payload construction. No checkout or payment endpoint is called.
+For a single-fixture mock smoke run:
+
+    python scripts/invoice_spike.py --mode mock --case-id invoice-003 --output-dir reports/invoice-spike/mock-smoke
+
+The single-case selector uploads and processes only the named fixture. It still materializes the deterministic 24-file fixture corpus locally, but does not invoke or charge a model provider in mock mode.
+
+The full command materializes 24 fictional, text-layer PDF files under tests/fixtures/invoices/pdf/ and an individual expected-result JSON file under tests/fixtures/invoices/expected/ for every PDF. It then creates a temporary requester API identity in the isolated SQLite test database and sends each PDF through the existing authenticated HTTP POST /documents endpoint. The endpoint returns the canonical checkout_task bound to the uploaded PDF; the runner uses that exact task for business_runtime, IGOR source/arithmetic validation and customer decision-report payload construction. No checkout or payment endpoint is called.
 
 Mock mode creates an ephemeral AES-256 document key in process memory, uses a local temporary document store and does not call an LLM provider. It does not run Stripe, Human Gate, signed report approval, release or delivery.
 
@@ -46,11 +52,20 @@ PowerShell example (replace placeholders through the secret manager; do not put 
     $env:OPENAI_API_KEY = "<injected-secret>"
     $env:OLA_DOCUMENT_ENCRYPTION_KEYRING_JSON = "<injected-keyring-json>"
     $env:OLA_DOCUMENT_ENCRYPTION_ACTIVE_KEY_ID = "<active-key-id>"
-    python scripts/invoice_spike.py --mode real
 
-For a local Ollama provider, use OLA_LLM_PROVIDER=ollama, OLA_LLM_MODE=required, OLA_LLM_MODEL (or OLLAMA_MODEL) and a permitted OLLAMA_BASE_URL. A local model is still a real model invocation for this path, but may have hardware/runtime costs.
+First run exactly one selected synthetic invoice:
 
-Real mode does not silently fall back to fixtures. It refuses to start if the required provider/document-key configuration is missing. It processes all 24 PDFs and may incur one provider request per invoice. The script uses a temporary document directory for the spike; it does not provision or persist a staging key or change staging configuration.
+    python scripts/invoice_spike.py --mode real --case-id invoice-003 --output-dir reports/invoice-spike/real-smoke
+
+Only after reviewing that result, run all 24:
+
+    python scripts/invoice_spike.py --mode real --output-dir reports/invoice-spike/real-24
+
+For a local Ollama provider, use OLA_LLM_PROVIDER=ollama, OLA_LLM_MODE=required, OLA_LLM_MODEL (or OLLAMA_MODEL) and a permitted OLLAMA_BASE_URL. The document-key variables remain required. Do not set OPENAI_API_KEY for Ollama. A local model is a real model invocation for this path, but may have hardware/runtime costs.
+
+Real mode does not silently fall back to fixtures. It refuses to start if the required provider/document-key configuration is missing. The single-case command makes one Model A extraction call for one invoice; the full command processes all 24 and may make one provider request per invoice. The script uses a temporary document directory for the spike; it does not provision or persist a staging key or change staging configuration.
+
+The script has no internal spend-limit control. Before either real command, independently confirm that the selected provider account/project has an appropriate hard spending cap or approved budget. The environment check in this task could not inspect any provider billing limit, so no real request was made.
 
 ## 4. Review the real-model report
 
