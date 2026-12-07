@@ -544,7 +544,6 @@ def run_invoice_verify(tenant_id, requester_id, task, execution_context):
             json_retry_count += 1
 
     response_ids = [item["response_id"] for item in model_attempts]
-    response_id_kinds = [item["response_id_kind"] for item in model_attempts]
     unresolved = []
     inconsistencies = []
     for field in ("invoice_number", "supplier_name", "currency"):
