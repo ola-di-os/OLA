@@ -12,6 +12,9 @@ import subprocess
 import sys
 import tempfile
 import uuid
+import ipaddress
+from time import perf_counter
+from urllib.parse import urlsplit
 from collections import Counter
 from pathlib import Path
 
@@ -44,6 +47,21 @@ ERROR_FIELD_MAP = {
     "multiple_vat_rates": ("vat_rate_percent",),
     "missing_vat_rate": ("vat_rate_percent",),
 }
+
+
+class ModelCallBudgetExceeded(RuntimeError):
+    """Raised before an inference request would exceed the configured budget."""
+
+
+def _limited_model_invoker(invoke, state, limit):
+    def _invoke(*args, **kwargs):
+        if state["count"] >= limit:
+            raise ModelCallBudgetExceeded(
+                f"model call budget reached ({limit}); next inference request was not sent"
+            )
+        state["count"] += 1
+        return invoke(*args, **kwargs)
+    return _invoke
 
 
 def _source_commit():
@@ -82,22 +100,109 @@ def _configure_document_store(mode: str, work_dir: Path):
             )
 
 
-def _validate_real_provider():
+def _validate_real_provider(model_name=None):
     provider = os.getenv("OLA_LLM_PROVIDER", "openai").strip().lower()
+    selected_model = model_name or os.getenv("OLA_LLM_MODEL") or os.getenv("OLLAMA_MODEL")
     if os.getenv("OLA_LLM_MODE", "").strip().lower() != "required":
         raise RuntimeError("real mode requires OLA_LLM_MODE=required")
     if provider == "openai":
-        missing = [
-            name for name in ("OPENAI_API_KEY", "OLA_LLM_MODEL")
-            if not os.getenv(name)
-        ]
+        missing = []
+        if not os.getenv("OPENAI_API_KEY"):
+            missing.append("OPENAI_API_KEY")
+        if not selected_model:
+            missing.append("OLA_LLM_MODEL")
         if missing:
             raise RuntimeError("real OpenAI mode is not configured: " + ", ".join(missing))
     elif provider == "ollama":
-        if not os.getenv("OLA_LLM_MODEL") and not os.getenv("OLLAMA_MODEL"):
-            raise RuntimeError("real Ollama mode needs OLA_LLM_MODEL or OLLAMA_MODEL")
+        if not selected_model:
+            raise RuntimeError("real Ollama mode needs --model, OLA_LLM_MODEL or OLLAMA_MODEL")
     else:
         raise RuntimeError("unsupported OLA_LLM_PROVIDER for invoice spike")
+
+
+def _ollama_model_metadata(model_name):
+    from app.agent_runtime import _validate_ollama_base_url
+    import httpx
+
+    base_url = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").strip().rstrip("/")
+    base_url = _validate_ollama_base_url(base_url)
+    parsed = urlsplit(base_url)
+    host = (parsed.hostname or "").rstrip(".").lower()
+    try:
+        local_host = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        local_host = host == "localhost"
+    lowered_model = str(model_name or "").lower()
+    if "cloud" in lowered_model:
+        endpoint_scope = "remote_cloud_model"
+    elif local_host:
+        endpoint_scope = "local_endpoint"
+    else:
+        endpoint_scope = "remote_endpoint"
+
+    metadata = {
+        "provider": "ollama",
+        "name": model_name,
+        "endpoint_scope": endpoint_scope,
+        "parameter_size": None,
+        "parameter_count": None,
+        "model_size_bytes": None,
+        "quantization_level": None,
+        "context_length": None,
+        "metadata_status": "UNAVAILABLE",
+        "metadata_error_code": None,
+    }
+    try:
+        show_response = httpx.post(
+            base_url + "/api/show",
+            json={"model": model_name},
+            headers={"Content-Type": "application/json"},
+            timeout=20.0,
+            follow_redirects=False,
+            trust_env=False,
+        )
+        show_response.raise_for_status()
+        show = show_response.json()
+        details = show.get("details") if isinstance(show, dict) else {}
+        model_info = show.get("model_info") if isinstance(show, dict) else {}
+        if isinstance(details, dict):
+            metadata["parameter_size"] = details.get("parameter_size")
+            metadata["quantization_level"] = details.get("quantization_level")
+        if isinstance(model_info, dict):
+            metadata["parameter_count"] = model_info.get("general.parameter_count")
+            context_values = [
+                value for key, value in model_info.items()
+                if str(key).endswith(".context_length") and isinstance(value, int)
+            ]
+            if context_values:
+                metadata["context_length"] = max(context_values)
+
+        tags_response = httpx.get(
+            base_url + "/api/tags",
+            timeout=20.0,
+            follow_redirects=False,
+            trust_env=False,
+        )
+        tags_response.raise_for_status()
+        tags = tags_response.json()
+        models = tags.get("models", []) if isinstance(tags, dict) else []
+        for item in models:
+            if not isinstance(item, dict):
+                continue
+            if item.get("name") == model_name or item.get("model") == model_name:
+                size = item.get("size")
+                if isinstance(size, int) and not isinstance(size, bool):
+                    metadata["model_size_bytes"] = size
+                break
+        if any(metadata.get(key) is not None for key in (
+            "parameter_size", "parameter_count", "model_size_bytes"
+        )):
+            metadata["metadata_status"] = "AVAILABLE"
+        else:
+            metadata["metadata_error_code"] = "MODEL_METADATA_FIELDS_MISSING"
+    except Exception as exc:
+        metadata["metadata_error_code"] = type(exc).__name__
+    return metadata
 
 
 def _records_for_tenant(tenant_id):
@@ -130,11 +235,15 @@ def run_spike(
     output_dir: Path | None = None,
     write_example_report: bool = True,
     case_id: str | None = None,
+    model_name: str | None = None,
+    max_model_calls: int | None = None,
 ):
     if mode not in {"mock", "real"}:
         raise ValueError("mode must be mock or real")
+    if model_name is not None and mode != "real":
+        raise ValueError("--model can only be used with --mode real")
     if mode == "real":
-        _validate_real_provider()
+        _validate_real_provider(model_name)
 
     fixtures_root = Path(fixtures_root or ROOT / "tests" / "fixtures" / "invoices")
     cases = generate_invoice_fixtures(fixtures_root)
@@ -145,6 +254,10 @@ def run_spike(
         if len(selected_cases) != 1:
             raise ValueError("case_id must match exactly one generated invoice fixture")
         cases = selected_cases
+    if max_model_calls is not None:
+        if isinstance(max_model_calls, bool) or not isinstance(max_model_calls, int) or max_model_calls < 1:
+            raise ValueError("max_model_calls must be a positive integer")
+    effective_model_call_limit = max_model_calls if max_model_calls is not None else len(cases)
 
     owns_temp = work_dir is None
     temp_context = tempfile.TemporaryDirectory(prefix="ola_invoice_spike_") if owns_temp else None
@@ -157,6 +270,8 @@ def run_spike(
     original_env = dict(os.environ)
     original_invoke = None
     try:
+        if mode == "real" and model_name:
+            os.environ["OLA_LLM_MODEL"] = model_name
         # A standalone CLI run gets its own SQLite database. In pytest, the
         # conftest has already bound the modules to its isolated test database.
         if "app.database" not in sys.modules:
@@ -243,6 +358,33 @@ def run_spike(
         from app import business_runtime
 
         original_invoke = business_runtime._invoke_llm
+        model_call_state = {"count": 0}
+        provider_name = (
+            os.getenv("OLA_LLM_PROVIDER", "openai").strip().lower()
+            if mode == "real" else "fixture"
+        )
+        configured_model = (
+            os.getenv("OLA_LLM_MODEL") or os.getenv("OLLAMA_MODEL")
+            if mode == "real" else "synthetic-fixture-v1"
+        )
+        model_metadata = {
+            "provider": provider_name,
+            "name": configured_model,
+            "endpoint_scope": "external_provider" if provider_name == "openai" else None,
+            "parameter_size": None,
+            "parameter_count": None,
+            "model_size_bytes": None,
+            "quantization_level": None,
+            "context_length": None,
+            "metadata_status": "NOT_APPLICABLE",
+            "metadata_error_code": None,
+        }
+        if mode == "real" and provider_name == "ollama":
+            model_metadata = _ollama_model_metadata(configured_model)
+        if mode == "real":
+            business_runtime._invoke_llm = _limited_model_invoker(
+                original_invoke, model_call_state, effective_model_call_limit
+            )
         if mode == "mock":
             def _fixture_model(agent, prompt, model_context):
                 source_hash = model_context.get("source_document_sha256")
@@ -274,17 +416,23 @@ def run_spike(
         igor_verified = 0
         igor_blocked = 0
 
+        model_call_limit_reached = False
         for case_id, expected, manifest, task, context in prepared:
             runtime_result = None
             igor_status = "NOT_RUN"
             observed_status = "BLOCKED"
             actual_fields = {}
             report_built = False
+            case_start = perf_counter()
+            case_calls_before = model_call_state["count"]
+            case_json_retry_count = 0
+            budget_error = False
             try:
                 from app.business_runtime import run_invoice_verify
                 runtime_result = run_invoice_verify(
                     tenant_id, requester_id, task, context
                 )
+                case_json_retry_count = runtime_result.get("json_retry_count", 0)
                 business = runtime_result["business_result"]
                 observed_status = business["verification_status"]
                 actual_fields = {
@@ -360,9 +508,16 @@ def run_spike(
                         sample_report = report
                 else:
                     igor_blocked += 1
+            except ModelCallBudgetExceeded:
+                budget_error = True
+                model_call_limit_reached = True
+                igor_status = "MODEL_CALL_BUDGET_EXCEEDED"
             except Exception as exc:
+                case_json_retry_count = getattr(exc, "json_retry_count", 0)
                 igor_status = "ERROR:" + type(exc).__name__
 
+            case_elapsed = round(perf_counter() - case_start, 6)
+            case_model_calls = model_call_state["count"] - case_calls_before
             expected_fields = expected["expected_fields"]
             mismatch = []
             for field, expected_key in FIELD_MAP.items():
@@ -402,7 +557,12 @@ def run_spike(
                 "fully_correct": fully_correct,
                 "intentional_error": bool(expected["intentional_error"]),
                 "error_kind": expected.get("error_kind"),
+                "elapsed_seconds": case_elapsed,
+                "model_calls": case_model_calls,
+                "json_retry_count": case_json_retry_count,
             })
+            if budget_error:
+                break
 
         if original_invoke is not None:
             business_runtime._invoke_llm = original_invoke
@@ -415,9 +575,32 @@ def run_spike(
             for field, count in sorted(field_mismatches.items())
             if count >= 3
         ]
+        processed = len(results)
+        invoice_elapsed_values = [item["elapsed_seconds"] for item in results]
         summary = {
             "schema": "ola.invoice-spike-report.v1",
+            "status": "BLOCKED_MODEL_CALL_LIMIT" if model_call_limit_reached else "COMPLETED",
             "mode": mode,
+            "run_mode": "FIXTURE_MOCK" if mode == "mock" else "REAL_PROVIDER",
+            "provider": provider_name,
+            "model": model_metadata,
+            "model_call_limit": effective_model_call_limit if mode == "real" else None,
+            "model_call_count": model_call_state["count"],
+            "json_retry_count": sum(item["json_retry_count"] for item in results),
+            "invoice_timing_seconds": [
+                {"case_id": item["case_id"], "seconds": item["elapsed_seconds"]}
+                for item in results
+            ],
+            "average_invoice_seconds": (
+                round(sum(invoice_elapsed_values) / len(invoice_elapsed_values), 6)
+                if invoice_elapsed_values else None
+            ),
+            "max_invoice_seconds": (
+                round(max(invoice_elapsed_values), 6)
+                if invoice_elapsed_values else None
+            ),
+            "processed_invoices": processed,
+            "invoices_not_processed": total - processed,
             "model_evidence": (
                 "FIXTURE_MOCK_NOT_MODEL_QUALITY_EVIDENCE"
                 if mode == "mock" else "REAL_PROVIDER_INVOCATION"
@@ -431,7 +614,7 @@ def run_spike(
                 "signed customer report review/release/delivery",
                 "PostgreSQL-specific execution path",
             ],
-            "total_invoices": total,
+                "total_invoices": total,
             "selected_case_ids": [case["case_id"] for case in cases],
             "fully_correct_invoices": correct,
             "invoices_with_errors": erroneous,
@@ -478,6 +661,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("mock", "real"), default="mock")
     parser.add_argument(
+        "--model",
+        default=None,
+        help="override OLA_LLM_MODEL for this run; intended for comparing local Ollama models",
+    )
+    parser.add_argument(
+        "--max-model-calls",
+        type=int,
+        default=None,
+        help="hard cap on inference requests; defaults to the number of selected invoices",
+    )
+    parser.add_argument(
         "--case-id",
         default=None,
         help="run exactly one generated invoice fixture instead of the full 24-case set",
@@ -506,6 +700,8 @@ def main():
             work_dir=args.work_dir,
             output_dir=args.output_dir,
             case_id=args.case_id,
+            model_name=args.model,
+            max_model_calls=args.max_model_calls,
         )
     except Exception as exc:
         print(json.dumps({
@@ -516,7 +712,11 @@ def main():
         }, sort_keys=True))
         return 2
     print(json.dumps(result, sort_keys=True))
-    return 0 if result["fully_correct_invoices"] == result["total_invoices"] else 1
+    if result.get("status") != "COMPLETED":
+        return 2
+    return 0 if (
+        result["fully_correct_invoices"] == result["total_invoices"]
+    ) else 1
 
 
 if __name__ == "__main__":
