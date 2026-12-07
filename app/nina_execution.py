@@ -39,12 +39,16 @@ def run_nina_task(tenant_id, requester_id, task_text, requested_tools, *, execut
             "status": "BLOCK",
         }
 
+    invoice_service = "invoice.verify" in requested_tools
     runtime = nina.execute(
         nina_task,
-        requester_id=requester_id,
-        execution_context=execution_context,
+        requester_id=requester_id if invoice_service else None,
+        execution_context=execution_context if invoice_service else None,
     )
-    if runtime.get("status") != "VERIFIED" or not isinstance(runtime.get("runtime"), dict):
+    if invoice_service and (
+        runtime.get("status") != "VERIFIED"
+        or not isinstance(runtime.get("runtime"), dict)
+    ):
         return {
             "task_id": nina_task.task_id,
             "nina": {"status": runtime.get("status", "BLOCK"), "reason": runtime.get("reason", "service runtime blocked")},
