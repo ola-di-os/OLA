@@ -54,7 +54,7 @@ def _invoice_execution(monkeypatch, tmp_path):
     return tenant_id, task, context, manifest, result, records, expected_context
 
 
-def _verify(task, result, records, context):
+def _verify(task, result, records, context, run_id):
     return IgorVerifier().verify_records(
         records,
         "a" * 40,
@@ -62,7 +62,7 @@ def _verify(task, result, records, context):
         result,
         expected_provider="openai",
         expected_model="ci-invoice-model-2026-12",
-        expected_run_id=result["run_id"],
+        expected_run_id=run_id,
         expected_context=context,
     )
 
@@ -74,7 +74,7 @@ def test_igor_verifies_final_invoice_result_against_pdf_and_paid_order_context(
         monkeypatch, tmp_path
     )
 
-    verification = _verify(task, result["final_result"], records, expected)
+    verification = _verify(task, result["final_result"], records, expected, result["run_id"])
 
     assert verification.status == "VERIFIED", verification
     assert verification.checks["business_result_digest"] is True
@@ -102,7 +102,7 @@ def test_igor_blocks_mismatched_invoice_execution_context(monkeypatch, tmp_path,
     changed = dict(expected)
     changed[field] = "f" * 64 if "sha256" in field or field == "request_hash" else "wrong-context-value"
 
-    verification = _verify(task, result["final_result"], records, changed)
+    verification = _verify(task, result["final_result"], records, changed, result["run_id"])
 
     assert verification.status == "BLOCK", verification
 
@@ -116,7 +116,7 @@ def test_igor_blocks_tampered_business_result_even_with_same_execution_evidence(
     changed = json.loads(canonical_json(result["final_result"]))
     changed["invoice"]["gross_amount"] = "999.00"
 
-    verification = _verify(task, changed, records, expected)
+    verification = _verify(task, changed, records, expected, result["run_id"])
 
     assert verification.status == "BLOCK", verification
 
