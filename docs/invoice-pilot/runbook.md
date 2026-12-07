@@ -32,9 +32,11 @@ The example is not an approved or released customer report. The mock provider is
 
 ## 3. Real Model A — local Ollama on Windows PowerShell (synthetic PDFs only)
 
-The current first-choice local model is `qwen3.5:4b`. This is a user-selected model for the first synthetic test, not a confirmed extraction-quality result. Confirm that it is installed before starting:
+The current first-choice local model is `qwen3.5:4b`. This is a user-selected model for the first synthetic test, not a confirmed extraction-quality result. In PowerShell, check that the model is installed before starting:
 
     ollama list
+
+Do not automatically download or replace models during the spike. Confirm the local Ollama daemon is running and verify that the intended model tag appears in the list.
 
 On the Quadro RTX 3000 with 6 GB VRAM, begin with the 4B model. The user-provided alternative `gemma4:12b` is larger than available VRAM and may offload work to RAM/CPU, so expect slower execution. Do not use `gemma4:cloud` with anything except these synthetic PDFs; a cloud model sends the prompt outside the laptop.
 
