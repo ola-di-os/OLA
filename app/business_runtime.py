@@ -31,6 +31,14 @@ AGENT_ROLES = [
 ]
 
 CONTROLLED_VAT_RATE = 0.21
+MAX_INVOICE_JSON_RETRIES = 2
+
+
+class InvoiceModelOutputError(RuntimeError):
+    def __init__(self, message, *, attempts, json_retry_count):
+        super().__init__(message)
+        self.attempts = attempts
+        self.json_retry_count = json_retry_count
 
 
 def _append(tenant_id, run_id, record_type, payload):
@@ -450,31 +458,93 @@ def run_invoice_verify(tenant_id, requester_id, task, execution_context):
         "model_profile_sha256": MODEL_PROFILE_SHA256,
         "source_document_sha256": stored["metadata"]["sha256"],
     }
-    model = _invoke_llm("codeact", model_prompt, model_context)
     spike_mock_enabled = os.getenv("OLA_INVOICE_SPIKE_MOCK") == "1"
-    real_invocation = isinstance(model, dict) and model.get("invocation_type") == "real_llm"
-    test_mock_invocation = (
-        spike_mock_enabled
-        and isinstance(model, dict)
-        and model.get("invocation_type") == "test_mock"
-        and model.get("provider") == "fixture"
-    )
-    if (
-        not isinstance(model, dict)
-        or not (real_invocation or test_mock_invocation)
-        or not isinstance(model.get("provider"), str)
-        or not model["provider"].strip()
-        or (not test_mock_invocation and model["provider"].lower() in {"local", "deterministic"})
-        or not isinstance(model.get("model"), str)
-        or not model["model"].strip()
-        or not isinstance(model.get("response_id"), str)
-        or not model["response_id"].strip()
-        or not isinstance(model.get("prompt_digest"), str)
-        or not _INVOICE_SHA256_RE.fullmatch(model["prompt_digest"])
-    ):
-        raise RuntimeError("invoice.verify requires a real Model A invocation with provider, model, prompt digest and response id")
+    model_attempts = []
+    json_retry_count = 0
+    attempt_number = 0
+    extracted = None
 
-    extracted = _invoice_model_json(model.get("output"))
+    while True:
+        attempt_number += 1
+        attempt_context = {
+            **model_context,
+            "attempt": attempt_number,
+            "json_retry": attempt_number > 1,
+        }
+        request_prompt = model_prompt
+        if attempt_number > 1:
+            request_prompt = canonical_json({
+                "operation": "retry_invoice_field_extraction_json",
+                "original_request": json.loads(model_prompt),
+                "retry_constraints": [
+                    "The previous response was rejected because it was not valid JSON matching the exact output schema.",
+                    "Re-read the original source pages and extract values only when supported by verbatim page text.",
+                    "Return exactly one JSON object; do not include Markdown, prose, code fences or explanations.",
+                    "Do not invent missing fields, source quotes, dates, currency codes or amounts.",
+                ],
+            })
+        model = _invoke_llm("codeact", request_prompt, attempt_context)
+
+        real_invocation = isinstance(model, dict) and model.get("invocation_type") == "real_llm"
+        test_mock_invocation = (
+            spike_mock_enabled
+            and isinstance(model, dict)
+            and model.get("invocation_type") == "test_mock"
+            and model.get("provider") == "fixture"
+        )
+        expected_response_id_kind = (
+            "derived_response_fingerprint"
+            if isinstance(model, dict) and model.get("provider") == "ollama"
+            else "fixture_fingerprint"
+            if test_mock_invocation
+            else "provider_response_id"
+        )
+        if (
+            not isinstance(model, dict)
+            or not (real_invocation or test_mock_invocation)
+            or not isinstance(model.get("provider"), str)
+            or not model["provider"].strip()
+            or (not test_mock_invocation and model["provider"].lower() in {"local", "deterministic"})
+            or not isinstance(model.get("model"), str)
+            or not model["model"].strip()
+            or not isinstance(model.get("response_id"), str)
+            or not model["response_id"].strip()
+            or model.get("response_id_kind") != expected_response_id_kind
+            or not isinstance(model.get("prompt_digest"), str)
+            or not _INVOICE_SHA256_RE.fullmatch(model["prompt_digest"])
+        ):
+            raise RuntimeError(
+                "invoice.verify requires real Model A provenance with provider, model, response ID kind, prompt digest and response ID"
+            )
+
+        output_text = model.get("output")
+        model_attempts.append({
+            "response_id": model["response_id"],
+            "response_id_kind": model["response_id_kind"],
+            "prompt_sha256": model["prompt_digest"],
+            "output_sha256": (
+                hashlib.sha256(output_text.encode("utf-8")).hexdigest()
+                if isinstance(output_text, str) else None
+            ),
+            "created_at": model.get("created_at"),
+            "duration_ns": model.get("total_duration_ns"),
+            "prompt_eval_count": model.get("prompt_eval_count"),
+            "eval_count": model.get("eval_count"),
+        })
+        try:
+            extracted = _invoice_model_json(output_text)
+            break
+        except RuntimeError:
+            if json_retry_count >= MAX_INVOICE_JSON_RETRIES:
+                raise InvoiceModelOutputError(
+                    "Model A invoice extraction did not produce the required JSON schema after three attempts",
+                    attempts=attempt_number,
+                    json_retry_count=json_retry_count,
+                ) from None
+            json_retry_count += 1
+
+    response_ids = [item["response_id"] for item in model_attempts]
+    response_id_kinds = [item["response_id_kind"] for item in model_attempts]
     unresolved = []
     inconsistencies = []
     for field in ("invoice_number", "supplier_name", "currency"):
@@ -550,11 +620,7 @@ def run_invoice_verify(tenant_id, requester_id, task, execution_context):
         )
 
     output_text = model["output"]
-    response_id_kind = (
-        "content_fingerprint"
-        if model["provider"].lower() == "ollama" and model["response_id"].startswith("ollama:")
-        else "provider_response_id"
-    )
+    response_id_kind = model["response_id_kind"]
     business_result = {
         "schema": _INVOICE_RESULT_SCHEMA,
         "service_id": SERVICE_ID,
@@ -602,8 +668,11 @@ def run_invoice_verify(tenant_id, requester_id, task, execution_context):
             "response_id": model["response_id"],
             "response_id_kind": response_id_kind,
             "prompt_sha256": model["prompt_digest"],
-            "output_sha256": hashlib.sha256(output_text.encode("utf-8")).hexdigest(),
+            "output_sha256": hashlib.sha256(model["output"].encode("utf-8")).hexdigest(),
             "profile_sha256": MODEL_PROFILE_SHA256,
+            "attempt_count": len(model_attempts),
+            "json_retry_count": json_retry_count,
+            "attempts": model_attempts,
         },
     }
     business_result_sha256 = hashlib.sha256(
@@ -639,7 +708,10 @@ def run_invoice_verify(tenant_id, requester_id, task, execution_context):
             "provider": model["provider"],
             "model": model["model"],
             "invocation_type": model["invocation_type"],
-            "response_ids": [model["response_id"]],
+            "response_ids": response_ids,
+            "response_id_kinds": response_id_kinds,
+            "json_attempt_count": len(model_attempts),
+            "json_retry_count": json_retry_count,
             "status": "RECORDED",
             "execution_boundary": "in_process",
             "model_output_role": "advisory_only",
@@ -674,8 +746,9 @@ def run_invoice_verify(tenant_id, requester_id, task, execution_context):
         "service_version": SERVICE_VERSION,
         "invocation_type": model["invocation_type"],
         "real_llm_invoked": model["invocation_type"] == "real_llm",
-        "llm_invocations": 1,
-        "response_ids": [model["response_id"]],
+        "llm_invocations": len(model_attempts),
+        "json_retry_count": json_retry_count,
+        "response_ids": response_ids,
         "evidence_count": 1,
         "evidence_ids": [evidence["id"]],
         "execution": execution,
