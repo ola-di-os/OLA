@@ -35,7 +35,10 @@ Raport może zawierać:
 
 - Oryginalny PDF jest przechowywany z użyciem AES-256-GCM i powiązany z tenantem, właścicielem, identyfikatorem dokumentu, skrótem SHA-256 i wersją magazynu.
 - Evidence Ledger przechowuje identyfikatory, kontekst zlecenia i skróty kryptograficzne wyniku; nie zapisuje surowych stron PDF ani pełnego outputu modelu.
-- **W trybie real tekst odczytany ze stron PDF jest umieszczany w promptcie i przekazywany do skonfigurowanego providera Model A.** Przed użyciem dokumentów klienta należy zatwierdzić wybranego providera, warunki przetwarzania i retencji danych, lokalizację przetwarzania oraz sposób zarządzania kluczami. Te warunki nie zostały jeszcze zweryfikowane dla środowiska klienta.
+- **Lokalna Ollama:** tekst PDF pozostaje na laptopie tylko wtedy, gdy `OLLAMA_BASE_URL` wskazuje lokalny endpoint (domyślnie `http://127.0.0.1:11434`) i używany jest zwykły lokalny model. Kod oznacza endpoint i model zdalny/cloud jako przekazanie danych poza maszynę.
+- **OpenAI, zdalny endpoint Ollama lub model cloud:** tekst stron PDF jest wysyłany poza laptop do skonfigurowanego providera. `gemma4:cloud` nie jest modelem lokalnym i może być używany wyłącznie na syntetycznych dokumentach w ramach tego spike'a.
+- Przed użyciem dokumentów klienta należy zatwierdzić wybranego providera, warunki przetwarzania i retencji danych, lokalizację przetwarzania oraz sposób zarządzania kluczami. Te warunki nie zostały jeszcze zweryfikowane dla środowiska klienta.
+- Wstępny test na lokalnym `qwen3.5:4b` (4B, test na laptopie z 6 GB VRAM) mierzy jedynie jakość tego konkretnego modelu na syntetycznym zbiorze. Dobry lub zły wynik nie przesądza o jakości większego albo docelowego modelu.
 - Klucze są dostarczane przez zatwierdzony secret manager lub bezpieczne zmienne środowiskowe; nie powinny trafiać do repozytorium, logów ani Evidence Ledger.
 
 ### Zakres i ograniczenia
@@ -52,7 +55,7 @@ Raport może zawierać:
 
 **Mock — dowód ścieżki technicznej, nie jakości modelu.** Test integracyjny wykonał 24 syntetyczne PDF-y przez uwierzytelniony upload, zaszyfrowany magazyn, runtime, IGOR i budowę raportu. Testy asercyjne potwierdziły 24/24 poprawne przypadki względem kontrolowanych fixture'ów, wykrycie wszystkich celowo zaszytych anomalii, brak fałszywych alarmów i brak rozbieżności pól. Output modelu był dostarczony przez fixture/mock; nie jest to dowód dokładności rzeczywistego modelu.
 
-**Real Model A — niezweryfikowany.** Do tej pory nie wykonano ekstrakcji faktur przez rzeczywisty provider. Jakość odczytu tabel i semantycznego przypisania kwot wymaga osobnego testu.
+**Real Model A — niezweryfikowany.** Do tej pory nie wykonano ekstrakcji faktur przez rzeczywisty provider. Kolejny test ma użyć najpierw lokalnej Ollamy `qwen3.5:4b`, następnie 24 syntetycznych faktur i osobno ewentualnego modelu porównawczego. Wynik lokalnego modelu nie jest dowodem jakości modelu docelowego. Jakość odczytu tabel i semantycznego przypisania kwot wymaga osobnego testu.
 
 **Płatny przepływ — niezweryfikowany end-to-end.** Nie wykazano jeszcze kompletnej ścieżki Stripe test mode → worker → istniejący Human Gate → invoice.verify → IGOR → niezależny review raportu → dostarczenie klientowi.
 
