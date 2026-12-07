@@ -77,7 +77,7 @@ To compare the larger local model, use a separate output directory so the report
 
     python scripts/invoice_spike.py --mode real --model gemma4:12b --max-model-calls 72 --output-dir reports/invoice-spike/gemma4-12b/real-24
 
-The `--model` parameter overrides `OLA_LLM_MODEL` for that run only. The report records provider, model name, available parameter/file size and quantization metadata, per-invoice elapsed seconds, average and maximum duration, inference-call count and JSON retries. Model metadata is queried from Ollama's `/api/show` and `/api/tags`; those metadata lookups do not count as inference calls. If metadata is unavailable, the report marks it unavailable rather than guessing.
+The `--model` parameter overrides `OLA_LLM_MODEL` for that run only. The report records provider, model name, available parameter/file size and quantization metadata, per-invoice elapsed seconds, average and maximum duration, inference-call count and JSON retries. Per-invoice timing covers `business_runtime` + IGOR + decision-report construction; it excludes PDF upload and model metadata lookups. Model metadata is queried from Ollama's `/api/show` and `/api/tags`; those metadata lookups do not count as inference calls. If metadata is unavailable, the report marks it unavailable rather than guessing.
 
 ### Hard cap and retry behavior
 
