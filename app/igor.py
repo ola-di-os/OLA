@@ -47,6 +47,14 @@ class IgorVerifier:
         ):
             raise ValueError("source document identifier or digest mismatch")
         model = result.get("model")
+        provider = model.get("provider") if isinstance(model, dict) else None
+        expected_response_id_kind = (
+            "derived_response_fingerprint"
+            if provider == "ollama"
+            else "fixture_fingerprint"
+            if provider == "fixture"
+            else "provider_response_id"
+        )
         if (
             not isinstance(model, dict)
             or not (
@@ -61,6 +69,7 @@ class IgorVerifier:
             or not isinstance(model.get("provider"), str) or not model["provider"].strip()
             or not isinstance(model.get("model"), str) or not model["model"].strip()
             or not isinstance(model.get("response_id"), str) or not model["response_id"].strip()
+            or model.get("response_id_kind") != expected_response_id_kind
             or not isinstance(model.get("prompt_sha256"), str)
             or not re.fullmatch(r"[0-9a-f]{64}", model["prompt_sha256"])
             or not isinstance(model.get("output_sha256"), str)
