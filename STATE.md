@@ -3,7 +3,7 @@
 ## Aktualny stan
 Etykiety: **DOWÓD** = uruchomione i potwierdzone; **KOD** = inspekcja/implementacja bez realnego uruchomienia; **NIESPRAWDZONE** = brak dostępu lub wyniku.
 - Gałąź: `feature/b5-paid-invoice-e2e-20261207`; kod/test SHA: `cd2d49d4d7ffb9ff07cfb465c31c8db26b87dbee`; po nim wyłącznie checkpoint dokumentacyjny `STATE.md`.
-- Dla exact SHA `cd2d49d`: Python package CI push `47800793439` PASS i PR `47800807529` PASS; Evidence Graph oba warianty PASS, łącznie 8/16 workflowów zakończonych PASS, 8/16 nadal in_progress; obecnie 0 FAIL.
+- Dla exact SHA `cd2d49d`: 10/16 workflowów PASS, 6/16 nadal w toku, 0 FAIL; Python CI push/PR i wszystkie testowe suite wymienione poniżej są PASS.
 - PR #2: [B5 invoice verification](https://github.com/ola-di-os/OLA/pull/2), open Draft, nie scalony; baza `security/human-gate-postmerge-recovery-20261204`.
 - Laptop/Ollama nie są dostępne temu executorowi. Replit Agent dwukrotnie nie odpowiedział; staging revision i env pozostają niesprawdzone.
 
@@ -42,8 +42,8 @@ Faktura przechodzi płatną ścieżkę OLA i kończy się raportem klienta z jaw
 - **NIESPRAWDZONE:** real data locality/model size — dowód: report `endpoint_scope`, `source_text_leaves_machine`, model metadata.
 - **NIESPRAWDZONE:** Stripe test paid E2E, PostgreSQL z `OLA_TEST_POSTGRES_URL`, pre-review report preview i versioned customer sample.
 - **DOWÓD:** Naprawa czterech wcześniejszych błędów w `cd2d49d`: dwa stuby Ollama zawierają deterministyczne `created_at`; `_fake_model(extraction, **overrides)` pozwala przekazać surowe `output` bez konfliktu parametrów.
-- **DOWÓD:** Python package CI push `47800793439` PASS; PR `47800807529` PASS; Evidence Graph v0.1 `47800807485` (oba joby) PASS; Nina TDD `47800807659`, Nina Igor `47800807502`, Decision Evidence `47800807522`, paid-order PostgreSQL contract `47800807514`, Project Continuity Guard `47800807682` PASS.
-- **NIESPRAWDZONE:** 8 workflowów nadal `in_progress` dla `cd2d49d`: E2E `47800807631`, Product Gate `47800807614`, Provenance Final `47800807504`, Ollama Runtime `47800807487`, Provenance Mutation `47800807618`, Runtime Stress `47800807749`, Local Staging `47800807488`, State Continuity `47800807506`. Obecnie 0 zakończonych FAIL; do pełnego wyniku CI brakuje tych ośmiu bramek. Testy integracyjne PostgreSQL mogą być pomijane, gdy `OLA_TEST_POSTGRES_URL` nie jest skonfigurowany.
+- **DOWÓD:** PASS dla exact SHA `cd2d49d`: `Python package CI push` `47800793439`, `Python package CI PR` `47800807529`, `Evidence Graph v0.1` `47800807485`, `OLA Real Runtime Stress Gate` `47800807749`, `OLA State Continuity and Stability` `47800807506`, `OLA paid-order PostgreSQL contract` `47800807514`, `Nina TDD` `47800807659`, `Nina Igor Gate` `47800807502`, `OLA Decision Evidence Gate` `47800807522`, `OLA Project Continuity Guard` `47800807682`.
+- **NIESPRAWDZONE:** 6 workflowów nadal w toku dla `cd2d49d`: `OLA E2E Gate` `47800807631` (in_progress), `OLA DI-OS Product Gate` `47800807614` (in_progress), `Provenance Gate Final` `47800807504` (in_progress), `Real LLM Ollama Runtime Gate` `47800807487` (in_progress), `Provenance Mutation Gate` `47800807618` (in_progress), `OLA Local Staging Rehearsal` `47800807488` (in_progress). Obecnie 0 zakończonych FAIL. Testy integracyjne PostgreSQL mogą być pomijane, gdy `OLA_TEST_POSTGRES_URL` nie jest skonfigurowany.
 - **KOD:** real prompt przekazuje tekst PDF do skonfigurowanego endpointu; loopback Ollama + lokalny non-cloud model pozostawia tekst na laptopie, OpenAI/remote/cloud wysyła go poza maszynę.
 
 ## Decyzje podjęte, których nie otwieramy ponownie
