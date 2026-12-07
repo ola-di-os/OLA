@@ -81,6 +81,7 @@ def _fake_model(output, **overrides):
         "model": "ci-invoice-model-2026-12",
         "invocation_type": "real_llm",
         "response_id": "resp_invoice_runtime_contract_001",
+        "response_id_kind": "provider_response_id",
         "prompt_digest": "b" * 64,
         "output": json.dumps(output, sort_keys=True, separators=(",", ":")),
     }
@@ -114,6 +115,11 @@ def test_invoice_verify_returns_sealed_business_result_from_original_pdf(monkeyp
     assert business["payment_action"] == "NONE"
     assert business["model"]["invocation_type"] == "real_llm"
     assert business["model"]["response_id"] == "resp_invoice_runtime_contract_001"
+    assert business["model"]["response_id_kind"] == "provider_response_id"
+    assert business["model"]["attempt_count"] == 1
+    assert business["model"]["json_retry_count"] == 0
+    assert result["llm_invocations"] == 1
+    assert result["json_retry_count"] == 0
     assert business["model"]["profile_sha256"] == MODEL_PROFILE_SHA256
     assert business["document"]["sha256"] == manifest["sha256"]
     assert result["business_result_sha256"] == hashlib.sha256(
@@ -215,3 +221,75 @@ def test_invoice_verify_marks_math_discrepancy_without_approving_payment(
     assert "reported VAT amount differs from independent recomputation" in (
         result["business_result"]["inconsistencies"]
     )
+
+
+def test_invoice_verify_retries_invalid_json_once_and_records_attempt_digests(
+    monkeypatch, tmp_path
+):
+    tenant_id, requester_id, task, context, _manifest = _prepare(monkeypatch, tmp_path)
+    output = _extraction()
+    calls = []
+
+    def _invoke(agent, prompt, model_context):
+        calls.append((prompt, model_context))
+        if len(calls) == 1:
+            return _fake_model(
+                output,
+                output="{not valid JSON",
+                response_id="resp_invoice_retry_1",
+            )
+        return _fake_model(output, response_id="resp_invoice_retry_2")
+
+    monkeypatch.setattr(business_runtime, "_invoke_llm", _invoke, raising=False)
+    result = business_runtime.run_invoice_verify(
+        tenant_id, requester_id, task, context
+    )
+
+    assert result["status"] == "VERIFIED"
+    assert result["llm_invocations"] == 2
+    assert result["json_retry_count"] == 1
+    assert result["response_ids"] == [
+        "resp_invoice_retry_1",
+        "resp_invoice_retry_2",
+    ]
+    assert [item[1]["attempt"] for item in calls] == [1, 2]
+    assert [item[1]["json_retry"] for item in calls] == [False, True]
+    model = result["business_result"]["model"]
+    assert model["attempt_count"] == 2
+    assert model["json_retry_count"] == 1
+    assert len(model["attempts"]) == 2
+    assert model["attempts"][0]["output_sha256"] == hashlib.sha256(
+        b"{not valid JSON"
+    ).hexdigest()
+    assert model["attempts"][1]["response_id"] == "resp_invoice_retry_2"
+
+
+def test_invoice_verify_blocks_after_two_invalid_json_retries_without_ledger_write(
+    monkeypatch, tmp_path
+):
+    tenant_id, requester_id, task, context, _manifest = _prepare(monkeypatch, tmp_path)
+    output = _extraction()
+    calls = []
+
+    def _invoke(agent, prompt, model_context):
+        calls.append(model_context)
+        return _fake_model(
+            output,
+            output="{invalid",
+            response_id=f"resp_invoice_invalid_{len(calls)}",
+        )
+
+    monkeypatch.setattr(business_runtime, "_invoke_llm", _invoke, raising=False)
+    with pytest.raises(business_runtime.InvoiceModelOutputError) as error:
+        business_runtime.run_invoice_verify(
+            tenant_id, requester_id, task, context
+        )
+
+    assert len(calls) == 3
+    assert error.value.attempts == 3
+    assert error.value.json_retry_count == 2
+    with SessionLocal() as db:
+        records = db.query(EvidenceRecord).filter(
+            EvidenceRecord.tenant_id == tenant_id
+        ).all()
+    assert records == []
