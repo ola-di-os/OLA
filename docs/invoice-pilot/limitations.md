@@ -14,3 +14,5 @@
 12. **Provider quality:** fixture/mock outputs are controlled inputs. Only the --mode real run with a configured provider can measure actual extraction quality.
 13. **No payment action:** invoice verification never authorizes or triggers payment.
 14. **Complex-table semantics not yet established:** IGOR checks that each cited quote exists in the source PDF and contains the extracted value, but a real-model test is still needed to prove that similar amounts in dense multi-column tables are mapped to the correct row and column. The mock fixture supplies the intended extraction and cannot prove that semantic mapping.
+
+15. **Real-model data transfer:** the invoice extraction prompt includes the text extracted from every PDF page and sends it to the configured Model A endpoint. Depending on configuration this is OpenAI or a permitted Ollama endpoint. Provider data-processing terms, retention, processing region and customer approval are not established by the code or by the synthetic mock tests; they must be reviewed before sending customer documents.
