@@ -2,9 +2,9 @@
 
 ## Aktualny stan
 Etykiety: **DOWÓD** = uruchomione i potwierdzone; **KOD** = inspekcja/implementacja bez realnego uruchomienia; **NIESPRAWDZONE** = brak dostępu lub wyniku.
-- Gałąź: `feature/b5-paid-invoice-e2e-20261207`; HEAD przed tym checkpointem: `604ba498a08d2f5b5d9127d698ebe803bf2ca5e5`.
+- Gałąź: `feature/b5-paid-invoice-e2e-20261207`; HEAD oceniony przez CI: `39c8843863f8aeca9af8cb45f0dc7fdf585c29ca` (checkpoint STATE-only).
 - Ostatni pełny PASS: `4314be5ea2e87123bb25d8c59a6744e5a78cbece`, 16/16 workflowów (15 PR + push Python CI); `pytest -q tests` i `pytest -q contract_tests` PASS.
-- Kod/test candidate: `15b9f5bc0221049d77558a8cd3af12fa98fb84a9`; późniejsze zmiany są dokumentacyjne. Workflowy dla HEAD 604ba były queued; po commicie tego checkpointa 9 workflowów również queued — brak nowego PASS.
+- Kod/test candidate: `15b9f5bc0221049d77558a8cd3af12fa98fb84a9`; workflowy uruchomione dla HEAD `39c884`: PR 11/15 PASS, 4/15 FAIL; push `Python package CI` FAIL. Pięć nieudanych runów powtarza ten sam zestaw 4 błędów testowych; szczegóły w sekcji „Co nie działa lub niesprawdzone”.
 - PR #2: [B5 invoice verification](https://github.com/ola-di-os/OLA/pull/2), open Draft, nie scalony; baza `security/human-gate-postmerge-recovery-20261204`.
 - Laptop/Ollama nie są dostępne temu executorowi. Replit Agent dwukrotnie nie odpowiedział; staging revision i env pozostają niesprawdzone.
 
@@ -16,7 +16,7 @@ Faktura przechodzi płatną ścieżkę OLA i kończy się raportem klienta z jaw
 |---|---:|---|---|---|
 | B5-P0-01 dispatch | P0 | zamknięty | full tests CI `4314be5` | `invoice.verify@1.0.0`, exclusive paid dispatch. |
 | B5-P0-02 oryginalny PDF | P0 | zamknięty | 24-case mock SHA `382fbb6` | Auth upload, AES-GCM, PDF SHA, owner/tenant/version, tamper tests. |
-| B5-P0-03 Model A contract | P0 | częściowy | adapter + testy candidate `15b9f5b`; CI oczekuje | Ollama JSON schema/derived ID; OpenAI nadal wymaga provider ID. Bez realnej faktury. |
+| B5-P0-03 Model A contract | P0 | częściowy | adapter; CI FAIL dla HEAD `39c884` | Ollama JSON schema/derived ID; OpenAI nadal wymaga provider ID. Test doubles bez `created_at`; bez realnej faktury. |
 | B5-P0-04 IGOR | P0 | częściowy | mock 24/24, IGOR 24/24 SHA `382fbb6` | Nie dowodzi jakości realnego modelu. |
 | B5-P0-05 wynik w raporcie | P0 | zamknięty | `test_nina_execution_passes_final_business_result_and_context_to_igor`; CI `4314be5` | Ten sam obiekt IGOR/report + SHA-256; signing algorithm bez zmian. |
 | B5-P0-06 real quality | P0 | otwarty | brak realnego przebiegu | User: smoke 1 PDF, potem 24 na lokalnej Ollamie. |
@@ -25,11 +25,11 @@ Faktura przechodzi płatną ścieżkę OLA i kończy się raportem klienta z jaw
 | B5-P1-03 paid E2E | P1 | otwarty | brak Stripe-test invoice flow | Checkout → webhook → worker → Human Gate → IGOR → reviewer → customer report; Stripe access niepotwierdzony. |
 | B5-P1-04 missing currency | P1 | zamknięty | `test_igor_classifies_missing_currency_as_unresolved_not_discrepancy`; CI `4314be5` | Pusta waluta = UNRESOLVED. |
 | B5-P1-05 report preview | P1 | odłożony | inspekcja `app/main.py`, `app/report_review.py` | Brak preview endpointu; wymaga osobnego zakresu. |
-| B5-P1-06 spend cap | P1 | częściowy | `--max-model-calls`; candidate CI oczekuje | Cap wywołań jest w runnerze; billing cap remote providera musi zatwierdzić operator. |
-| B5-P1-07 retries/metrics | P1 | częściowy | retry/exhaustion/cap tests; CI oczekuje | Max 2 retry tylko dla invalid JSON/schema; raport czasu, prób i locality. |
+| B5-P1-06 spend cap | P1 | częściowy | `--max-model-calls`; suite CI FAIL `39c884` | Cap wywołań jest w runnerze; billing cap remote providera musi zatwierdzić operator. |
+| B5-P1-07 retries/metrics | P1 | częściowy | retry tests dodane, ale CI FAIL `39c884` | Dwa testy retry wywołują `_fake_model` z `output` dwukrotnie; max 2 retry tylko dla invalid JSON/schema. |
 | B5-P2-01 candidate evidence ID | P2 | zamknięty | NINA/IGOR + V4 tests; CI `4314be5` | Preallocated UUID, bez cyklu hashów/zmiany envelope. |
 | B5-P2-02 sample report | P2 | otwarty | generator/test; brak tracked JSON | Nie commitować dopóki nie wygenerowany z czystego checkoutu. |
-| B5-P2-03 key helper/metadata | P2 | częściowy | key-helper i metadata tests; CI oczekuje | AES-256 helper bez pliku; rozmiar/quantization/locality z Ollama API, jeśli dostępne. |
+| B5-P2-03 key helper/metadata | P2 | częściowy | key-helper i metadata tests dodane; pełna suite CI FAIL `39c884` | AES-256 helper bez pliku; rozmiar/quantization/locality z Ollama API, jeśli dostępne. |
 
 ## Co działa i ma dowód
 - **DOWÓD:** mock 24/24 PDF upload→runtime→IGOR→report; 13/13 anomalii, 0 false alarms/missed/field mismatches, IGOR 24/24 (SHA `382fbb6`).
@@ -42,7 +42,8 @@ Faktura przechodzi płatną ścieżkę OLA i kończy się raportem klienta z jaw
 - **NIESPRAWDZONE:** qwen3.5:4b na laptopie — dowód: real spike JSON dla jednej i 24 faktur, cytaty źródłowe, pola, IGOR i metryki.
 - **NIESPRAWDZONE:** real data locality/model size — dowód: report `endpoint_scope`, `source_text_leaves_machine`, model metadata.
 - **NIESPRAWDZONE:** Stripe test paid E2E, PostgreSQL z `OLA_TEST_POSTGRES_URL`, pre-review report preview i versioned customer sample.
-- **NIESPRAWDZONE:** CI candidate `15b9f5b`/doc HEAD `604ba49`; workflowy były queued.
+- **DOWÓD:** CI dla HEAD `39c8843863f8`: PR 11/15 PASS, 4/15 FAIL; push `Python package CI` FAIL. Runy: Product Gate `47789206049`, E2E `47789206207`, PR Python CI `47789206230`, Evidence Graph `47789206139`, push Python CI `47789191874`.
+- **DOWÓD:** 4 powtarzające się błędy testowe: `test_ollama_remote_https_uses_explicitly_allowlisted_host` i `test_live_ollama_planner_uses_json_format_and_sufficient_token_budget` — testowe odpowiedzi Ollama nie mają `created_at`; dwa testy retry w `test_invoice_runtime.py` — `_fake_model()` dostaje `output` więcej niż raz. Instalacja zależności i lint przechodzą; testy blokują dalsze kroki. PostgreSQL integration tests są pomijane bez `OLA_TEST_POSTGRES_URL`.
 - **KOD:** real prompt przekazuje tekst PDF do skonfigurowanego endpointu; loopback Ollama + lokalny non-cloud model pozostawia tekst na laptopie, OpenAI/remote/cloud wysyła go poza maszynę.
 
 ## Decyzje podjęte, których nie otwieramy ponownie
@@ -74,7 +75,7 @@ Merge, deploy, migracje, provisioning/rotacja kluczy, repo/Actions settings, Hum
 - Stripe test: `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `OLA_STRIPE_PRICE_ID`; PostgreSQL: `OLA_TEST_POSTGRES_URL`. Values are never stored here.
 
 ## Następny jeden krok
-Po zielonym CI dla candidate uruchom na laptopie jeden syntetyczny `invoice-003` na `qwen3.5:4b` z limitem trzech wywołań i prześlij samo podsumowanie liczbowe bez PDF-ów i kluczy.
+Najpierw popraw wyłącznie test doubles: dodaj `created_at` do dwóch odpowiedzi Ollama i usuń podwójny argument `output` w dwóch testach retry; uruchom pełne testy i CI. Dopiero po zielonym CI uruchom na laptopie syntetyczny `invoice-003` na `qwen3.5:4b` z limitem 3 wywołań.
 
 ## Znane pułapki
 - Mock i ogólny Ollama runtime gate nie są dowodem jakości faktur.
