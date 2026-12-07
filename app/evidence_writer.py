@@ -61,6 +61,7 @@ def append_evidence_v4_locked(
     producer_id: str = "ola_runtime",
     keyring: Keyring | None = None,
     deduplicate: bool = False,
+    record_id: str | None = None,
 ) -> dict:
     """Append one V4 row in the caller's already-locked transaction.
 
@@ -78,6 +79,14 @@ def append_evidence_v4_locked(
         raise ValueError("record_type required for evidence append")
     if not isinstance(payload, Mapping):
         raise ValueError("evidence payload must be an object")
+
+    if record_id is not None:
+        try:
+            normalized_record_id = str(uuid.UUID(record_id))
+        except (TypeError, ValueError, AttributeError):
+            raise ValueError("record_id must be a canonical UUID") from None
+        if normalized_record_id != record_id:
+            raise ValueError("record_id must be a canonical lowercase UUID")
 
     ring = keyring or load_keyring()
     logical_payload = canonical_json(dict(payload))
@@ -133,9 +142,9 @@ def append_evidence_v4_locked(
         "payload_json": payload_json,
     }
     digest = sign_record(material, ring)
-    record_id = str(uuid.uuid4())
+    allocated_record_id = record_id or str(uuid.uuid4())
     db.add(EvidenceRecord(
-        id=record_id,
+        id=allocated_record_id,
         tenant_id=tenant_id,
         seq=seq,
         record_type=record_type,
@@ -145,7 +154,7 @@ def append_evidence_v4_locked(
     ))
     db.flush()
     return {
-        "id": record_id,
+        "id": allocated_record_id,
         "tenant_id": tenant_id,
         "seq": seq,
         "record_hash": digest,
