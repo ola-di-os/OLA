@@ -35,10 +35,10 @@ Raport może zawierać:
 
 - Oryginalny PDF jest przechowywany z użyciem AES-256-GCM i powiązany z tenantem, właścicielem, identyfikatorem dokumentu, skrótem SHA-256 i wersją magazynu.
 - Evidence Ledger przechowuje identyfikatory, kontekst zlecenia i skróty kryptograficzne wyniku; nie zapisuje surowych stron PDF ani pełnego outputu modelu.
-- **Lokalna Ollama:** tekst PDF pozostaje na laptopie tylko wtedy, gdy `OLLAMA_BASE_URL` wskazuje lokalny endpoint (domyślnie `http://127.0.0.1:11434`) i używany jest zwykły lokalny model. Kod oznacza endpoint i model zdalny/cloud jako przekazanie danych poza maszynę.
-- **OpenAI, zdalny endpoint Ollama lub model cloud:** tekst stron PDF jest wysyłany poza laptop do skonfigurowanego providera. `gemma4:cloud` nie jest modelem lokalnym i może być używany wyłącznie na syntetycznych dokumentach w ramach tego spike'a.
+- **Lokalna Ollama:** tekst PDF pozostaje na laptopie tylko wtedy, gdy `OLLAMA_BASE_URL` wskazuje lokalny endpoint (domyślnie `http://127.0.0.1:11434`) i wybrany tag jest zwykłym modelem lokalnym, a nie modelem cloud. Raport spike musi potwierdzić `endpoint_scope=local_endpoint` oraz `source_text_leaves_machine=false`; sam wybór providera `ollama` nie wystarcza.
+- **OpenAI, zdalny endpoint Ollama lub model cloud:** tekst stron PDF jest wysyłany poza laptop do skonfigurowanego providera. W trybie OpenAI tekst faktury trafia poza maszynę do endpointu OpenAI; w zdalnej Ollamie trafia do wskazanego hosta. `gemma4:cloud` nie jest modelem lokalnym i może być używany wyłącznie na syntetycznych dokumentach w ramach tego spike'a.
 - Przed użyciem dokumentów klienta należy zatwierdzić wybranego providera, warunki przetwarzania i retencji danych, lokalizację przetwarzania oraz sposób zarządzania kluczami. Te warunki nie zostały jeszcze zweryfikowane dla środowiska klienta.
-- Wstępny test na lokalnym `qwen3.5:4b` (4B, test na laptopie z 6 GB VRAM) mierzy jedynie jakość tego konkretnego modelu na syntetycznym zbiorze. Dobry lub zły wynik nie przesądza o jakości większego albo docelowego modelu.
+- Wstępny test na lokalnym `qwen3.5:4b` (4B, test na laptopie z 6 GB VRAM) mierzy jedynie jakość tego konkretnego modelu na syntetycznym zbiorze. Dobry wynik nie dowodzi poprawności na prawdziwych dokumentach ani jakości większego/docelowego modelu; zły wynik wskazuje na ograniczenie badanego modelu lub promptu, a nie sam w sobie na błędność koncepcji OLA.
 - Klucze są dostarczane przez zatwierdzony secret manager lub bezpieczne zmienne środowiskowe; nie powinny trafiać do repozytorium, logów ani Evidence Ledger.
 
 ### Zakres i ograniczenia

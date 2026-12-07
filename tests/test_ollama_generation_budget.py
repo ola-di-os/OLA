@@ -138,6 +138,36 @@ def test_invoice_ollama_rejects_missing_created_at_instead_of_faking_provider_id
 
 
 @pytest.mark.parametrize(
+    "message",
+    [
+        None,
+        {},
+        {"content": None},
+        {"content": ""},
+        {"content": "   "},
+    ],
+)
+def test_invoice_ollama_rejects_missing_or_empty_answer_content(message):
+    response = Mock()
+    response.json.return_value = {"message": message}
+    env = {
+        "OLA_LLM_PROVIDER": "ollama",
+        "OLA_LLM_MODE": "required",
+        "OLA_LLM_MODEL": "qwen3.5:4b",
+    }
+    with patch.dict("os.environ", env, clear=True), patch(
+        "httpx.post", return_value=response
+    ):
+        with pytest.raises(RuntimeError, match="no message content"):
+            _invoke_llm(
+                "codeact",
+                "synthetic invoice prompt",
+                {"service_id": "invoice.verify"},
+            )
+
+
+
+@pytest.mark.parametrize(
     ("name", "value", "expected_error"),
     [
         ("OLA_OLLAMA_NUM_CTX", "1024", "OLA_OLLAMA_NUM_CTX"),

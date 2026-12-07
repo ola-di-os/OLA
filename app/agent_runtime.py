@@ -381,7 +381,8 @@ def _invoke_llm(agent, task, context):
         body = response.json()
         if not isinstance(body, dict):
             raise RuntimeError("Ollama response is not a JSON object")
-        output = body.get("message", {}).get("content")
+        message = body.get("message")
+        output = message.get("content") if isinstance(message, dict) else None
         if not isinstance(output, str) or not output.strip():
             raise RuntimeError("Ollama response contained no message content")
         created_at = body.get("created_at")

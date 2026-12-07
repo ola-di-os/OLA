@@ -46,7 +46,7 @@ From the repository root, in the same PowerShell window that will run the spike:
 
     Invoke-Expression (python scripts/invoice_spike_key.py | Out-String)
 
-The helper generates a new 256-bit key in memory and prints only two PowerShell assignments for `OLA_DOCUMENT_ENCRYPTION_KEYRING_JSON` and `OLA_DOCUMENT_ENCRYPTION_ACTIVE_KEY_ID`. The output is evaluated in the current PowerShell session; no key file is created. Do not copy the commands or key into Git, a log, Evidence Ledger or chat. Close the PowerShell window after the spike to discard the session variables.
+The helper generates a new 256-bit key in memory and prints only two PowerShell assignments for `OLA_DOCUMENT_ENCRYPTION_KEYRING_JSON` and `OLA_DOCUMENT_ENCRYPTION_ACTIVE_KEY_ID`. The output is evaluated in the current PowerShell session; no key file is created. Do not copy the commands or key into Git, a log, Evidence Ledger or chat. Close the PowerShell window after the spike to discard the session variables. **This is an ephemeral test-only key for the synthetic invoice spike. It is not a production key, must not protect customer documents, and does not provision or rotate any deployed key.**
 
 ### Configure local Ollama
 
