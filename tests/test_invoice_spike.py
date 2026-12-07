@@ -14,6 +14,7 @@ from invoice_spike_fixtures import generate_invoice_fixtures
 from invoice_spike import (
     ModelCallBudgetExceeded,
     _limited_model_invoker,
+    _ollama_model_metadata,
     run_spike,
 )
 
@@ -147,3 +148,67 @@ def test_model_call_budget_blocks_before_exceeding_limit():
 
     assert state["count"] == 1
     assert invoked == ["first"]
+
+
+
+def test_ollama_model_metadata_reports_size_quantization_and_local_data_scope(
+    monkeypatch,
+):
+    from unittest.mock import Mock, patch
+
+    monkeypatch.delenv("OLLAMA_BASE_URL", raising=False)
+    show = Mock()
+    show.raise_for_status.return_value = None
+    show.json.return_value = {
+        "details": {
+            "parameter_size": "4.0B",
+            "quantization_level": "Q4_K_M",
+        },
+        "model_info": {
+            "general.parameter_count": 4_000_000_000,
+            "qwen.context_length": 32768,
+        },
+    }
+    tags = Mock()
+    tags.raise_for_status.return_value = None
+    tags.json.return_value = {
+        "models": [{"name": "qwen3.5:4b", "size": 3_300_000_000}]
+    }
+
+    with patch("httpx.post", return_value=show) as post, patch(
+        "httpx.get", return_value=tags
+    ) as get:
+        metadata = _ollama_model_metadata("qwen3.5:4b")
+
+    assert post.call_args.args[0] == "http://127.0.0.1:11434/api/show"
+    assert get.call_args.args[0] == "http://127.0.0.1:11434/api/tags"
+    assert metadata["metadata_status"] == "AVAILABLE"
+    assert metadata["parameter_size"] == "4.0B"
+    assert metadata["parameter_count"] == 4_000_000_000
+    assert metadata["model_size_bytes"] == 3_300_000_000
+    assert metadata["quantization_level"] == "Q4_K_M"
+    assert metadata["context_length"] == 32768
+    assert metadata["endpoint_scope"] == "local_endpoint"
+    assert metadata["source_text_leaves_machine"] is False
+
+
+def test_ollama_cloud_model_is_marked_as_remote_even_when_local_daemon_is_used(
+    monkeypatch,
+):
+    from unittest.mock import Mock, patch
+
+    show = Mock()
+    show.raise_for_status.return_value = None
+    show.json.return_value = {"details": {}, "model_info": {}}
+    tags = Mock()
+    tags.raise_for_status.return_value = None
+    tags.json.return_value = {"models": []}
+
+    monkeypatch.delenv("OLLAMA_BASE_URL", raising=False)
+    with patch("httpx.post", return_value=show), patch(
+        "httpx.get", return_value=tags
+    ):
+        metadata = _ollama_model_metadata("gemma4:cloud")
+
+    assert metadata["endpoint_scope"] == "remote_cloud_model"
+    assert metadata["source_text_leaves_machine"] is True
