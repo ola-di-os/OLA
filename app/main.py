@@ -15,6 +15,7 @@ from .database import Base, engine, SessionLocal, append_evidence_atomic, prepar
 from .models import Tenant, ApiKey, EvidenceRecord, CheckoutOrder, CheckoutOrderControl, CheckoutExecutionJob
 from .api_key_hashing import api_key_fingerprint
 from .hashchain import canonical_json
+from .invoice_contract import InvoiceContractError, parse_invoice_intent
 from .igor_evidence_verifier import verify_chain
 from .agent_runtime import run_agent_task
 from .agent_registry import build_agent_registry
@@ -252,6 +253,13 @@ def create_checkout_session(
     if not isinstance(task, str) or not task.strip():
         raise HTTPException(status_code=400, detail="task is required")
     task = task.strip()
+    try:
+        parse_invoice_intent(task)
+    except InvoiceContractError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"paid checkout requires a valid invoice.verify service intent: {exc}",
+        ) from None
     if not isinstance(idempotency_key, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{8,128}", idempotency_key):
         raise HTTPException(status_code=400, detail="a valid Idempotency-Key header is required")
 

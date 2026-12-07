@@ -39,7 +39,22 @@ def run_nina_task(tenant_id, requester_id, task_text, requested_tools, *, execut
             "status": "BLOCK",
         }
 
-    runtime = nina.execute(nina_task)
+    runtime = nina.execute(
+        nina_task,
+        requester_id=requester_id,
+        execution_context=execution_context,
+    )
+    if runtime.get("status") != "VERIFIED" or not isinstance(runtime.get("runtime"), dict):
+        return {
+            "task_id": nina_task.task_id,
+            "nina": {"status": runtime.get("status", "BLOCK"), "reason": runtime.get("reason", "service runtime blocked")},
+            "igor": {"status": "UNKNOWN", "reason": "business execution did not start"},
+            "provenance": {"status": "NOT_CREATED"},
+            "replay": [],
+            "replay_verification": {"status": "UNKNOWN", "reason": "business execution did not start"},
+            "human_gate": {"status": "BLOCK", "reason": "NINA blocked the paid invoice service"},
+            "status": "BLOCK",
+        }
     run_id = runtime["runtime"]["run_id"]
     execution = runtime["runtime"].get("execution", [])
     runtime_commit = runtime_source_commit()

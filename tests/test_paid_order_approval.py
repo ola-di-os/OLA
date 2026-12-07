@@ -243,7 +243,7 @@ def test_paid_order_approval_route_is_registered():
     assert "/checkout-orders/{order_id}/approve" in routes
 
 
-def _seed_paid_order(monkeypatch, *, include_checkout_proof=True):
+def _seed_paid_order(monkeypatch, *, include_checkout_proof=True, task=None):
     # These are legacy API-key workflow tests, not real-human approval tests.
     # Bypass only the service boundary in this isolated test process; dedicated
     # tests below verify that the unmodified production guard blocks by default.
@@ -264,7 +264,9 @@ def _seed_paid_order(monkeypatch, *, include_checkout_proof=True):
     order_id = str(uuid.uuid4())
     session_id = f"cs_test_{uuid.uuid4().hex}"
     event_id = f"evt_test_{uuid.uuid4().hex}"
-    task = "Run the paid OLA runtime audit for a synthetic workflow."
+    if task is None:
+        from app.invoice_contract import build_invoice_intent
+        task = build_invoice_intent(str(uuid.uuid4()), "a" * 64)
     with SessionLocal() as db:
         db.add(Tenant(id=tenant_id, name="paid-order-approval"))
         db.add_all([

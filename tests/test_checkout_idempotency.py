@@ -10,6 +10,7 @@ from app.database import SessionLocal
 from app.igor_evidence_verifier import trusted_record
 from app.main import app
 from app.models import ApiKey, Tenant, EvidenceRecord, CheckoutOrder
+from app.invoice_contract import build_invoice_intent
 from sqlalchemy import select
 
 
@@ -28,7 +29,15 @@ def _client_and_key(*, raise_server_exceptions=True):
     return TestClient(app, raise_server_exceptions=raise_server_exceptions), raw_key
 
 
-def _checkout(client, key, idempotency_key, task="verify workflow"):
+def _invoice_task(seed):
+    document_id = str(uuid.uuid5(uuid.NAMESPACE_URL, seed))
+    document_sha256 = hashlib.sha256(seed.encode("utf-8")).hexdigest()
+    return build_invoice_intent(document_id, document_sha256)
+
+
+def _checkout(client, key, idempotency_key, task=None):
+    if task is None:
+        task = _invoice_task(idempotency_key)
     return client.post(
         "/checkout",
         headers={
@@ -73,12 +82,14 @@ def test_checkout_rejects_idempotency_key_reuse_for_different_task(monkeypatch):
         return {"id": "cs_test_taskbind123", "url": "https://checkout.stripe.test/session"}
 
     monkeypatch.setattr(main, "create_checkout", create)
-    first = _checkout(client, key, "request-task-12345", "task A")
-    second = _checkout(client, key, "request-task-12345", "task B")
+    first_task = _invoice_task("task A")
+    second_task = _invoice_task("task B")
+    first = _checkout(client, key, "request-task-12345", first_task)
+    second = _checkout(client, key, "request-task-12345", second_task)
 
     assert first.status_code == 200
     assert second.status_code == 409
-    assert calls == ["task A"]
+    assert calls == [first_task]
 
 
 def test_checkout_retries_stripe_creation_with_same_provider_idempotency_key(monkeypatch):
@@ -108,7 +119,7 @@ def test_checkout_requires_idempotency_key(monkeypatch):
     client, key = _client_and_key()
     called = []
     monkeypatch.setattr(main, "create_checkout", lambda *args, **kwargs: called.append(True))
-    response = client.post("/checkout", headers={"X-API-Key": key}, json={"task": "verify"})
+    response = client.post("/checkout", headers={"X-API-Key": key}, json={"task": _invoice_task("missing idempotency key")})
 
     assert response.status_code == 400
     assert called == []
@@ -160,7 +171,7 @@ def test_checkout_ignores_caller_controlled_redirect_urls(monkeypatch):
         "/checkout",
         headers={"X-API-Key": key, "Idempotency-Key": "request-redirect-123"},
         json={
-            "task": "verify redirect safety",
+            "task": _invoice_task("redirect safety"),
             "success_url": "https://attacker.example/collect",
             "cancel_url": "https://attacker.example/cancel",
         },
@@ -367,7 +378,7 @@ def test_legacy_checkout_without_requester_provenance_is_not_reopened(monkeypatc
         key_row = db.scalar(select(ApiKey).where(
             ApiKey.key_hash == api_key_fingerprint(key)
         ))
-        task = "legacy order without requester provenance"
+        task = _invoice_task("legacy order without requester provenance")
         db.add(CheckoutOrder(
             id=str(uuid.uuid4()),
             tenant_id=key_row.tenant_id,
@@ -385,7 +396,7 @@ def test_legacy_checkout_without_requester_provenance_is_not_reopened(monkeypatc
 
 def test_checkout_keeps_task_in_private_order_not_payment_evidence(monkeypatch):
     from app.models import StripeEvent
-    task = "private customer workflow details " + uuid.uuid4().hex
+    task = _invoice_task("private order test")
     client, key = _client_and_key()
     def create(*args, **kwargs):
         return {"id": "cs_test_private_order_" + uuid.uuid4().hex[:12], "url": "https://checkout.stripe.test/private"}
@@ -404,3 +415,17 @@ def test_checkout_keeps_task_in_private_order_not_payment_evidence(monkeypatch):
         assert all(task not in row.payload_json for row in records)
         stripe_rows = db.scalars(select(StripeEvent)).all()
         assert all(row.task is None for row in stripe_rows)
+
+
+def test_checkout_rejects_arbitrary_paid_task_before_stripe_session_creation(monkeypatch):
+    client, key = _client_and_key()
+    stripe_calls = []
+    monkeypatch.setattr(main, "create_checkout", lambda *args, **kwargs: stripe_calls.append(True))
+    response = _checkout(client, key, "invalid-paid-task-123", "calculate 100 + 20")
+
+    assert response.status_code == 400
+    assert "invoice.verify" in response.json()["detail"]
+    assert stripe_calls == []
+    with SessionLocal() as db:
+        orders = db.scalars(select(CheckoutOrder)).all()
+    assert orders == []

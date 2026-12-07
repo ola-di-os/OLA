@@ -172,3 +172,12 @@ def run_invoice_task(tenant_id, task):
         "execution": execution,
         "final_result": final_result,
     }
+
+
+
+def run_invoice_verify(tenant_id, requester_id, task, execution_context):
+    """Fail closed until the PDF-backed invoice verifier is installed."""
+    raise RuntimeError(
+        "invoice.verify source-document runtime is not installed; "
+        "paid invoice execution remains blocked"
+    )
