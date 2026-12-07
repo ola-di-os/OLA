@@ -59,6 +59,17 @@ def test_mock_spike_runs_each_pdf_through_encrypted_store_business_runtime_and_i
     assert result["raw_invoice_content_included"] is False
     assert result["raw_invoice_content_written_to_evidence"] is False
     assert result["field_mismatches"] == {}
+    assert result["detected_errors_by_field"] == {
+        "currency": 1,
+        "date": 1,
+        "gross_amount": 2,
+        "invoice_number": 5,
+        "net_amount": 1,
+        "supplier_name": 1,
+        "vat_amount": 2,
+        "vat_rate_percent": 2,
+    }
+    assert result["systematic_field_patterns_at_3_or_more"] == []
     assert (ROOT / "reports" / "invoice-spike" / "invoice-spike-mock.json").is_file()
     assert (
         ROOT / "docs" / "invoice-pilot" / "examples"
