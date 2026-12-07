@@ -87,9 +87,12 @@ class IgorVerifier:
         if not isinstance(invoice, dict) or not isinstance(calculations, dict):
             raise ValueError("invoice fields or calculations are missing")
         independent_findings = []
-        if not isinstance(invoice.get("currency"), str) or not re.fullmatch(r"[A-Z]{3}", invoice["currency"]):
-            independent_findings.append("currency is not a three-letter uppercase code")
         independent_unresolved = []
+        currency = invoice.get("currency")
+        if not isinstance(currency, str) or not currency.strip():
+            independent_unresolved.append("missing or invalid field:currency")
+        elif not re.fullmatch(r"[A-Z]{3}", currency):
+            independent_findings.append("currency is not a three-letter uppercase code")
         if invoice.get("invoice_date") is not None:
             if not isinstance(invoice["invoice_date"], str):
                 independent_unresolved.append("invoice date is malformed")
