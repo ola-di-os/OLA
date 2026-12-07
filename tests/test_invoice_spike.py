@@ -88,3 +88,32 @@ def test_mock_spike_runs_each_pdf_through_encrypted_store_business_runtime_and_i
     ).is_file()
     assert len(list((fixture_root / "pdf").glob("*.pdf"))) == 24
     assert len(list((fixture_root / "expected").glob("*.json"))) == 24
+
+
+def test_mock_spike_supports_single_invoice_case_selection(monkeypatch, tmp_path):
+    from app import main as main_module
+
+    uploaded_documents = []
+    original_store = main_module.store_invoice_pdf
+
+    def _record_http_upload(tenant_id, owner_id, content):
+        uploaded_documents.append((tenant_id, owner_id, len(content)))
+        return original_store(tenant_id, owner_id, content)
+
+    monkeypatch.setattr(main_module, "store_invoice_pdf", _record_http_upload)
+    result = run_spike(
+        mode="mock",
+        fixtures_root=ROOT / "tests" / "fixtures" / "invoices",
+        work_dir=tmp_path / "single-work",
+        output_dir=tmp_path / "single-report",
+        write_example_report=False,
+        case_id="invoice-003",
+    )
+
+    assert len(uploaded_documents) == 1
+    assert result["total_invoices"] == 1
+    assert result["selected_case_ids"] == ["invoice-003"]
+    assert result["fully_correct_invoices"] == 1
+    assert result["igor_verified"] == 1
+    assert result["igor_blocked_or_failed"] == 0
+    assert result["model_evidence"] == "FIXTURE_MOCK_NOT_MODEL_QUALITY_EVIDENCE"
