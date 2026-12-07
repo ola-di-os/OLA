@@ -562,6 +562,7 @@ def run_spike(
                 "elapsed_seconds": case_elapsed,
                 "model_calls": case_model_calls,
                 "json_retry_count": case_json_retry_count,
+                "runtime_completed": runtime_result is not None,
             })
             if budget_error:
                 break
@@ -570,7 +571,8 @@ def run_spike(
             business_runtime._invoke_llm = original_invoke
 
         total = len(prepared)
-        processed = len(results)
+        attempted = len(results)
+        processed = sum(1 for item in results if item["runtime_completed"])
         correct = sum(1 for item in results if item["fully_correct"])
         erroneous = processed - correct
         systematic = [
@@ -602,6 +604,7 @@ def run_spike(
                 round(max(invoice_elapsed_values), 6)
                 if invoice_elapsed_values else None
             ),
+            "attempted_invoices": attempted,
             "processed_invoices": processed,
             "invoices_not_processed": total - processed,
             "model_evidence": (
