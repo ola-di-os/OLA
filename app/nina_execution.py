@@ -141,8 +141,11 @@ def run_nina_task(tenant_id, requester_id, task_text, requested_tools, *, execut
 
     expected_provider = provider if invocation_type == "real_llm" else None
     expected_model = model if invocation_type == "real_llm" else None
+    invoice_business_result = (
+        runtime["runtime"].get("final_result") if invoice_service else None
+    )
     expected_result = (
-        runtime["runtime"].get("final_result")
+        invoice_business_result
         if invoice_service else execution[0].get("tool_output", "") if execution else ""
     )
     expected_context = None
@@ -197,6 +200,7 @@ def run_nina_task(tenant_id, requester_id, task_text, requested_tools, *, execut
             and provider
             and model
             and invocation_type
+            and (not invoice_service or invocation_type == "real_llm")
             and (
                 invocation_type != "real_llm"
                 or len(response_ids) == len(execution)
@@ -209,6 +213,20 @@ def run_nina_task(tenant_id, requester_id, task_text, requested_tools, *, execut
         "llm_invocations": len(execution),
         "response_ids": response_ids,
     }
+    report_business_result = None
+    report_business_result_sha256 = None
+    if invoice_service and igor.status == "VERIFIED":
+        # The exact same object reference was supplied to IGOR as expected_result.
+        if runtime["runtime"].get("business_result") is not invoice_business_result:
+            raise RuntimeError("invoice report result is not the exact object checked by IGOR")
+        report_digest = hashlib.sha256(
+            canonical_json(invoice_business_result).encode("utf-8")
+        ).hexdigest()
+        if report_digest != business_result_sha256:
+            raise RuntimeError("invoice report result digest changed after IGOR verification")
+        report_business_result = invoice_business_result
+        report_business_result_sha256 = report_digest
+
     report = build_decision_report(
         task_id=nina_task.task_id,
         run_id=run_id,
@@ -221,6 +239,8 @@ def run_nina_task(tenant_id, requester_id, task_text, requested_tools, *, execut
         human_approved=review.approved,
         human_actor=review.actor,
         human_reason=review.reason,
+        business_result=report_business_result,
+        business_result_sha256=report_business_result_sha256,
     )
 
     replay_integrity_status = (
