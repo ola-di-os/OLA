@@ -24,8 +24,8 @@ CI evidence below applies only to the exact source SHA shown. The latest validat
 - IGOR verified: 24. IGOR blocked/failed: 0.
 - Model evidence: fixture mock only; this does not establish model accuracy.
 - Exact detected-anomaly field counts: invoice_number 5; supplier_name 1; currency 1; date 1; net_amount 1; vat_rate_percent 2; vat_amount 2; gross_amount 2.
-- Core PR controls completed successfully on this SHA: Python package CI, OLA Decision Evidence, NINA/IGOR, paid-order PostgreSQL contract, Evidence Graph, NINA TDD and project continuity. E2E, stress, provenance mutation/final, product, local staging rehearsal, state continuity and Ollama runtime gate were still in progress at the last status check and are not represented as passed.
-- A separate Ollama six-agent runtime gate on an earlier SHA succeeded, but does not invoke paid invoice.verify on the 24 PDFs and does not close B5-P0-06.
+- All 15 PR workflow gates and the push Python package CI completed successfully on this SHA: Python package, Decision Evidence, NINA/IGOR, paid-order PostgreSQL contract, Evidence Graph, NINA TDD, E2E, stress, provenance mutation/final, product, local staging rehearsal, state continuity, project continuity and Ollama runtime.
+- The Ollama gate proves a general real six-agent runtime and standalone verification only. It does not invoke paid invoice.verify on the 24 PDFs and does not close B5-P0-06.
 - PDF and expected JSON files are materialized by the CLI/tests into tests/fixtures/invoices; the generated binary/JSON corpus is not committed as 48 individual Git blobs.
 
 ## Immutable boundary
