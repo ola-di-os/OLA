@@ -10,14 +10,18 @@ from app.models import EvidenceRecord
 from app.hashchain import canonical_json
 from app.invoice_contract import MODEL_PROFILE_SHA256
 from test_invoice_runtime import _prepare, _extraction, _fake_model
+from test_invoice_document_upload import _build_pdf
 
 
-def _invoice_execution(monkeypatch, tmp_path):
-    tenant_id, requester_id, task, context, manifest = _prepare(monkeypatch, tmp_path)
+def _invoice_execution(monkeypatch, tmp_path, output=None, pdf_content=None):
+    tenant_id, requester_id, task, context, manifest = _prepare(
+        monkeypatch, tmp_path, pdf_content=pdf_content
+    )
+    extracted = _extraction() if output is None else output
     monkeypatch.setattr(
         business_runtime,
         "_invoke_llm",
-        lambda agent, prompt, model_context: _fake_model(_extraction()),
+        lambda agent, prompt, model_context: _fake_model(extracted),
         raising=False,
     )
     result = business_runtime.run_invoice_verify(
@@ -184,53 +188,52 @@ def test_nina_execution_passes_final_business_result_and_context_to_igor(
 
 
 
-def test_igor_verifies_a_correctly_reported_invoice_discrepancy(
+def test_igor_verifies_a_source_supported_invoice_discrepancy(
     monkeypatch, tmp_path
 ):
-    tenant_id, requester_id, task, context, _manifest = _prepare(monkeypatch, tmp_path)
     output = _extraction()
     output["vat_amount"] = "211.00"
     output["gross_amount"] = "1211.00"
-    monkeypatch.setattr(
-        business_runtime,
-        "_invoke_llm",
-        lambda agent, prompt, model_context: _fake_model(output),
-        raising=False,
-    )
-    result = business_runtime.run_invoice_verify(
-        tenant_id, requester_id, task, context
-    )
-    with SessionLocal() as db:
-        rows = db.query(EvidenceRecord).filter(
-            EvidenceRecord.tenant_id == tenant_id
-        ).order_by(EvidenceRecord.seq.asc()).all()
-    records = [{
-        "id": row.id,
-        "tenant_id": row.tenant_id,
-        "seq": row.seq,
-        "prev_hash": row.prev_hash,
-        "record_hash": row.record_hash,
-        "record_type": row.record_type,
-        "payload_json": row.payload_json,
-    } for row in rows]
-    document = json.loads(task)["document"]
-    expected = {
-        "tenant_id": tenant_id,
-        "order_id": context["order_id"],
-        "execution_job_id": context["execution_job_id"],
-        "request_hash": context["request_hash"],
-        "task_hash": context["task_hash"],
-        "requester_id": requester_id,
-        "service_id": "invoice.verify",
-        "service_version": "1.0.0",
-        "document_id": document["document_id"],
-        "document_sha256": document["sha256"],
-        "document_storage_version": result["business_result"]["document"]["storage_version"],
-        "model_profile_sha256": MODEL_PROFILE_SHA256,
-    }
+    output["line_items"][0]["vat_amount"] = "211.00"
+    output["line_items"][0]["gross_amount"] = "1211.00"
+    for reference in output["source_refs"]:
+        if reference["field"] == "vat_amount":
+            reference["quote"] = "VAT Amount: 211.00"
+        elif reference["field"] == "gross_amount":
+            reference["quote"] = "Gross Amount: 1211.00"
+        elif reference["field"] == "line_item_1":
+            reference["quote"] = "Line Item: Consulting 1000.00 211.00 1211.00"
 
-    verification = _verify(task, result["final_result"], records, expected, result["run_id"])
+    result_data = _invoice_execution(
+        monkeypatch,
+        tmp_path,
+        output=output,
+        pdf_content=_build_pdf(vat_amount="211.00", gross_amount="1211.00"),
+    )
+    _tenant, task, _context, _manifest, result, records, expected = result_data
+
+    verification = _verify(
+        task, result["final_result"], records, expected, result["run_id"]
+    )
 
     assert result["business_result"]["verification_status"] == "DISCREPANCY"
     assert verification.status == "VERIFIED", verification
     assert verification.checks["invoice_business_result"] is True
+
+
+def test_igor_blocks_model_extraction_that_conflicts_with_original_pdf(
+    monkeypatch, tmp_path
+):
+    output = _extraction()
+    output["vat_amount"] = "211.00"
+    output["gross_amount"] = "1211.00"
+    result_data = _invoice_execution(monkeypatch, tmp_path, output=output)
+    _tenant, task, _context, _manifest, result, records, expected = result_data
+
+    verification = _verify(
+        task, result["final_result"], records, expected, result["run_id"]
+    )
+
+    assert result["business_result"]["verification_status"] == "DISCREPANCY"
+    assert verification.status == "BLOCK", verification
+    assert verification.checks["invoice_business_result"] is False

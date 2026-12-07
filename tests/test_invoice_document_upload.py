@@ -10,16 +10,16 @@ from app.main import app
 from app.models import ApiKey, EvidenceRecord, Tenant
 
 
-def _build_pdf():
+def _build_pdf(vat_amount="210.00", gross_amount="1210.00"):
     lines = [
         "Invoice Number: TEST-INV-001",
         "Supplier: Example GmbH",
         "Currency: EUR",
         "Net Amount: 1000.00",
         "VAT Rate: 21",
-        "VAT Amount: 210.00",
-        "Gross Amount: 1210.00",
-        "Line Item: Consulting 1000.00 210.00 1210.00",
+        f"VAT Amount: {vat_amount}",
+        f"Gross Amount: {gross_amount}",
+        f"Line Item: Consulting 1000.00 {vat_amount} {gross_amount}",
     ]
 
     commands = ["BT /F1 12 Tf 36 740 Td"]

@@ -46,7 +46,7 @@ def _extraction():
     }
 
 
-def _prepare(monkeypatch, tmp_path):
+def _prepare(monkeypatch, tmp_path, pdf_content=None):
     monkeypatch.setenv("OLA_DOCUMENT_STORE_PATH", str(tmp_path))
     monkeypatch.setenv("OLA_DOCUMENT_ENCRYPTION_KEYRING_JSON", _document_keyring())
     monkeypatch.setenv("OLA_DOCUMENT_ENCRYPTION_ACTIVE_KEY_ID", "doc-test-1")
@@ -60,7 +60,10 @@ def _prepare(monkeypatch, tmp_path):
         db.add(Tenant(id=tenant_id, name="invoice-runtime-contract-test"))
         db.commit()
 
-    manifest = store_invoice_pdf(tenant_id, requester_id, _build_pdf())
+    manifest = store_invoice_pdf(
+        tenant_id, requester_id,
+        _build_pdf() if pdf_content is None else pdf_content,
+    )
     task = build_invoice_intent(manifest["document_id"], manifest["sha256"])
     context = {
         "order_id": order_id,
