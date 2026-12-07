@@ -129,6 +129,7 @@ def run_spike(
     work_dir: Path | None = None,
     output_dir: Path | None = None,
     write_example_report: bool = True,
+    case_id: str | None = None,
 ):
     if mode not in {"mock", "real"}:
         raise ValueError("mode must be mock or real")
@@ -137,6 +138,13 @@ def run_spike(
 
     fixtures_root = Path(fixtures_root or ROOT / "tests" / "fixtures" / "invoices")
     cases = generate_invoice_fixtures(fixtures_root)
+    if case_id is not None:
+        if not isinstance(case_id, str) or not case_id.strip():
+            raise ValueError("case_id must be a non-empty invoice fixture ID")
+        selected_cases = [case for case in cases if case.get("case_id") == case_id]
+        if len(selected_cases) != 1:
+            raise ValueError("case_id must match exactly one generated invoice fixture")
+        cases = selected_cases
 
     owns_temp = work_dir is None
     temp_context = tempfile.TemporaryDirectory(prefix="ola_invoice_spike_") if owns_temp else None
@@ -423,6 +431,7 @@ def run_spike(
                 "PostgreSQL-specific execution path",
             ],
             "total_invoices": total,
+            "selected_case_ids": [case["case_id"] for case in cases],
             "fully_correct_invoices": correct,
             "invoices_with_errors": erroneous,
             "expected_intentional_errors": sum(1 for case in cases if case["expected"]["intentional_error"]),
@@ -468,6 +477,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("mock", "real"), default="mock")
     parser.add_argument(
+        "--case-id",
+        default=None,
+        help="run exactly one generated invoice fixture instead of the full 24-case set",
+    )
+    parser.add_argument(
         "--fixtures-dir",
         type=Path,
         default=ROOT / "tests" / "fixtures" / "invoices",
@@ -490,6 +504,7 @@ def main():
             fixtures_root=args.fixtures_dir,
             work_dir=args.work_dir,
             output_dir=args.output_dir,
+            case_id=args.case_id,
         )
     except Exception as exc:
         print(json.dumps({
