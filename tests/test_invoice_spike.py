@@ -37,6 +37,7 @@ def test_synthetic_invoice_fixture_set_contains_24_text_layer_pdfs_and_expectati
 def test_mock_spike_runs_each_pdf_through_encrypted_store_business_runtime_and_igor(
     tmp_path,
 ):
+    fixture_root = ROOT / "tests" / "fixtures" / "invoices"
     result = run_spike(
         mode="mock",
         fixtures_root=ROOT / "tests" / "fixtures" / "invoices",
