@@ -35,8 +35,18 @@ def test_synthetic_invoice_fixture_set_contains_24_text_layer_pdfs_and_expectati
 
 
 def test_mock_spike_runs_each_pdf_through_encrypted_store_business_runtime_and_igor(
-    tmp_path,
+    monkeypatch, tmp_path,
 ):
+    from app import main as main_module
+
+    uploaded_documents = []
+    original_store = main_module.store_invoice_pdf
+
+    def _record_http_upload(tenant_id, owner_id, content):
+        uploaded_documents.append((tenant_id, owner_id, len(content)))
+        return original_store(tenant_id, owner_id, content)
+
+    monkeypatch.setattr(main_module, "store_invoice_pdf", _record_http_upload)
     fixture_root = ROOT / "tests" / "fixtures" / "invoices"
     result = run_spike(
         mode="mock",
@@ -46,6 +56,7 @@ def test_mock_spike_runs_each_pdf_through_encrypted_store_business_runtime_and_i
         write_example_report=True,
     )
 
+    assert len(uploaded_documents) == 24
     assert result["total_invoices"] == 24
     assert result["fully_correct_invoices"] == 24
     assert result["invoices_with_errors"] == 0
