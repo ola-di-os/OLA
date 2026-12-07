@@ -1,0 +1,139 @@
+import hashlib
+import json
+
+import pytest
+
+from app import business_runtime
+from app.database import SessionLocal
+from app.igor import IgorVerifier
+from app.models import EvidenceRecord
+from app.hashchain import canonical_json
+from app.invoice_contract import MODEL_PROFILE_SHA256
+from test_invoice_runtime import _prepare, _extraction, _fake_model
+
+
+def _invoice_execution(monkeypatch, tmp_path):
+    tenant_id, requester_id, task, context, manifest = _prepare(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        business_runtime,
+        "_invoke_llm",
+        lambda agent, prompt, model_context: _fake_model(_extraction()),
+        raising=False,
+    )
+    result = business_runtime.run_invoice_verify(
+        tenant_id, requester_id, task, context
+    )
+    with SessionLocal() as db:
+        rows = db.query(EvidenceRecord).filter(
+            EvidenceRecord.tenant_id == tenant_id
+        ).order_by(EvidenceRecord.seq.asc()).all()
+    records = [{
+        "id": row.id,
+        "tenant_id": row.tenant_id,
+        "seq": row.seq,
+        "prev_hash": row.prev_hash,
+        "record_hash": row.record_hash,
+        "record_type": row.record_type,
+        "payload_json": row.payload_json,
+    } for row in rows]
+    document = json.loads(task)["document"]
+    expected_context = {
+        "tenant_id": tenant_id,
+        "order_id": context["order_id"],
+        "execution_job_id": context["execution_job_id"],
+        "request_hash": context["request_hash"],
+        "requester_id": requester_id,
+        "task_hash": context["task_hash"],
+        "service_id": "invoice.verify",
+        "service_version": "1.0.0",
+        "document_id": document["document_id"],
+        "document_sha256": document["sha256"],
+        "document_storage_version": manifest["storage_version"],
+        "model_profile_sha256": MODEL_PROFILE_SHA256,
+    }
+    return tenant_id, task, context, manifest, result, records, expected_context
+
+
+def _verify(task, result, records, context):
+    return IgorVerifier().verify_records(
+        records,
+        "a" * 40,
+        task,
+        result,
+        expected_provider="openai",
+        expected_model="ci-invoice-model-2026-12",
+        expected_run_id=result["run_id"],
+        expected_context=context,
+    )
+
+
+def test_igor_verifies_final_invoice_result_against_pdf_and_paid_order_context(
+    monkeypatch, tmp_path
+):
+    _tenant, task, _context, _manifest, result, records, expected = _invoice_execution(
+        monkeypatch, tmp_path
+    )
+
+    verification = _verify(task, result["final_result"], records, expected)
+
+    assert verification.status == "VERIFIED", verification
+    assert verification.checks["business_result_digest"] is True
+    assert verification.checks["service_context"] is True
+    assert verification.checks["invoice_business_result"] is True
+
+
+@pytest.mark.parametrize("field", [
+    "order_id",
+    "execution_job_id",
+    "request_hash",
+    "requester_id",
+    "service_id",
+    "service_version",
+    "document_id",
+    "document_sha256",
+    "document_storage_version",
+    "model_profile_sha256",
+    "tenant_id",
+])
+def test_igor_blocks_mismatched_invoice_execution_context(monkeypatch, tmp_path, field):
+    _tenant, task, _context, _manifest, result, records, expected = _invoice_execution(
+        monkeypatch, tmp_path
+    )
+    changed = dict(expected)
+    changed[field] = "f" * 64 if "sha256" in field or field == "request_hash" else "wrong-context-value"
+
+    verification = _verify(task, result["final_result"], records, changed)
+
+    assert verification.status == "BLOCK", verification
+
+
+def test_igor_blocks_tampered_business_result_even_with_same_execution_evidence(
+    monkeypatch, tmp_path
+):
+    _tenant, task, _context, _manifest, result, records, expected = _invoice_execution(
+        monkeypatch, tmp_path
+    )
+    changed = json.loads(canonical_json(result["final_result"]))
+    changed["invoice"]["gross_amount"] = "999.00"
+
+    verification = _verify(task, changed, records, expected)
+
+    assert verification.status == "BLOCK", verification
+
+
+def test_igor_reopens_original_pdf_and_blocks_after_ciphertext_tampering(
+    monkeypatch, tmp_path
+):
+    tenant_id, task, _context, manifest, result, records, expected = _invoice_execution(
+        monkeypatch, tmp_path
+    )
+    ciphertext_path = (
+        tmp_path / tenant_id / (manifest["document_id"] + ".pdf.enc")
+    )
+    ciphertext = bytearray(ciphertext_path.read_bytes())
+    ciphertext[-1] ^= 0x01
+    ciphertext_path.write_bytes(ciphertext)
+
+    verification = _verify(task, result["final_result"], records, expected)
+
+    assert verification.status == "BLOCK", verification
