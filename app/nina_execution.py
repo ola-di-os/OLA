@@ -1,9 +1,12 @@
 """Shared NINA execution service for public and paid-order entry points."""
+import hashlib
 import json
 
 from sqlalchemy import select
 
 from .database import SessionLocal, append_evidence_atomic
+from .hashchain import canonical_json
+from .invoice_contract import parse_invoice_intent
 from .models import EvidenceRecord
 from .nina import NinaOrchestrator, NinaTask
 from .runtime_provenance import runtime_source_commit
@@ -39,7 +42,8 @@ def run_nina_task(tenant_id, requester_id, task_text, requested_tools, *, execut
             "status": "BLOCK",
         }
 
-    invoice_service = "invoice.verify" in requested_tools
+    invoice_service = requested_tools == ["invoice.verify"]
+    invoice_intent = parse_invoice_intent(task_text) if invoice_service else None
     runtime = nina.execute(
         nina_task,
         requester_id=requester_id if invoice_service else None,
@@ -66,6 +70,26 @@ def run_nina_task(tenant_id, requester_id, task_text, requested_tools, *, execut
     model = execution[0].get("model") if execution else None
     invocation_type = execution[0].get("invocation_type") if execution else None
     response_ids = [item.get("response_id") for item in execution if item.get("response_id")]
+    business_result_sha256 = None
+    service_context = {}
+    if invoice_service:
+        business_result = runtime["runtime"].get("business_result")
+        supplied_digest = runtime["runtime"].get("business_result_sha256")
+        if not isinstance(business_result, dict):
+            raise RuntimeError("invoice runtime did not return a structured business_result")
+        computed_digest = hashlib.sha256(
+            canonical_json(business_result).encode("utf-8")
+        ).hexdigest()
+        if supplied_digest != computed_digest:
+            raise RuntimeError("invoice business_result digest does not match the returned result")
+        business_result_sha256 = computed_digest
+        service_context = {
+            "service_id": invoice_intent["service_id"],
+            "service_version": invoice_intent["service_version"],
+            "document_id": invoice_intent["document"]["document_id"],
+            "document_sha256": invoice_intent["document"]["sha256"],
+            "model_profile_sha256": invoice_intent["model_profile"]["sha256"],
+        }
     append_record(
         tenant_id,
         "provenance.runtime",
@@ -73,7 +97,8 @@ def run_nina_task(tenant_id, requester_id, task_text, requested_tools, *, execut
             "run_id": run_id,
             "commit": runtime_commit or "UNKNOWN",
             "task": task_text,
-            "result": runtime["runtime"].get("final_result"),
+            "result": None if invoice_service else runtime["runtime"].get("final_result"),
+            "business_result_sha256": business_result_sha256,
             "provider": provider,
             "model": model,
             "invocation_type": invocation_type,
@@ -81,6 +106,7 @@ def run_nina_task(tenant_id, requester_id, task_text, requested_tools, *, execut
             "response_ids": response_ids,
             "requester_id": requester_id,
             **execution_context,
+            **service_context,
         },
     )
 
@@ -224,5 +250,8 @@ def run_nina_task(tenant_id, requester_id, task_text, requested_tools, *, execut
         "policy": report["policy"],
         "status_fields": status_fields,
         "decision_report": report,
+        "business_result_sha256": business_result_sha256,
+        "service_id": invoice_intent["service_id"] if invoice_service else None,
+        "service_version": invoice_intent["service_version"] if invoice_service else None,
         "status": derived_status,
     }
