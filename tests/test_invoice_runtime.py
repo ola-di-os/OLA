@@ -148,6 +148,7 @@ def test_invoice_verify_returns_sealed_business_result_from_original_pdf(monkeyp
         {"response_id": None},
         {"response_id": ""},
         {"provider": None},
+        {"provider": "fixture"},
         {"model": ""},
     ],
 )
