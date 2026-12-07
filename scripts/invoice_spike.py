@@ -165,13 +165,20 @@ def run_spike(
 
         # The spike deliberately refuses production/PostgreSQL targets. It creates
         # only a synthetic tenant and local Evidence records; no checkout/payment runs.
+        from fastapi.testclient import TestClient
+        from app.api_key_hashing import api_key_fingerprint
         from app.database import Base, SessionLocal, engine
-        from app.document_store import store_invoice_pdf
         from app.igor import IgorVerifier
-        from app.invoice_contract import MODEL_PROFILE_SHA256, build_invoice_intent
-        from app.models import EvidenceRecord, Tenant
+        from app.main import app
+        from app.invoice_contract import MODEL_PROFILE_SHA256
+        from app.models import ApiKey, EvidenceRecord, Tenant
         from app.runtime_provenance import runtime_source_commit
 
+        # A temporary API identity exercises the same authenticated /documents
+        # upload route used by a requester. The pepper and key exist only for
+        # this isolated synthetic SQLite run and are restored in finally.
+        os.environ["OLA_API_KEY_PEPPER"] = secrets.token_urlsafe(32)
+        raw_api_key = "invoice-spike-" + secrets.token_urlsafe(32)
         Base.metadata.create_all(bind=engine)
         with SessionLocal() as db:
             if db.bind.dialect.name != "sqlite":
@@ -181,7 +188,14 @@ def run_spike(
             tenant_id = str(uuid.uuid4())
             requester_id = str(uuid.uuid4())
             db.add(Tenant(id=tenant_id, name="synthetic-invoice-spike-" + tenant_id))
+            db.add(ApiKey(
+                id=requester_id,
+                tenant_id=tenant_id,
+                key_hash=api_key_fingerprint(raw_api_key),
+                role="tenant",
+            ))
             db.commit()
+        document_upload_client = TestClient(app)
 
         prepared = []
         output_by_document_hash = {}
@@ -191,8 +205,22 @@ def run_spike(
             expected_path = fixtures_root / "expected" / f"{case_id}.json"
             source_pdf = pdf_path.read_bytes()
             expected = json.loads(expected_path.read_text(encoding="utf-8"))
-            manifest = store_invoice_pdf(tenant_id, requester_id, source_pdf)
-            task = build_invoice_intent(manifest["document_id"], manifest["sha256"])
+            upload_response = document_upload_client.post(
+                "/documents",
+                headers={
+                    "X-API-Key": raw_api_key,
+                    "Content-Type": "application/pdf",
+                },
+                content=source_pdf,
+            )
+            if upload_response.status_code != 201:
+                raise RuntimeError(
+                    "synthetic PDF was rejected by the authenticated /documents upload route: "
+                    + str(upload_response.status_code)
+                )
+            upload_payload = upload_response.json()
+            manifest = upload_payload["document"]
+            task = upload_payload["checkout_task"]
             task_hash = hashlib.sha256(task.encode("utf-8")).hexdigest()
             context = {
                 "order_id": str(uuid.uuid4()),
