@@ -421,9 +421,13 @@ def run_spike(
         model_call_limit_reached = False
         for case_id, expected, manifest, task, context in prepared:
             runtime_result = None
+            business = None
             igor_status = "NOT_RUN"
             observed_status = "BLOCKED"
             actual_fields = {}
+            source_reference_count = 0
+            source_reference_error_count = 0
+            source_citation_status = "NOT_AVAILABLE"
             report_built = False
             case_start = perf_counter()
             case_calls_before = model_call_state["count"]
@@ -437,6 +441,37 @@ def run_spike(
                 case_json_retry_count = runtime_result.get("json_retry_count", 0)
                 business = runtime_result["business_result"]
                 observed_status = business["verification_status"]
+                source_refs = business.get("source_refs", [])
+                source_reference_count = len(source_refs) if isinstance(source_refs, list) else 0
+                source_error_prefixes = (
+                    "source_refs is malformed",
+                    "malformed source reference",
+                    "invalid source reference",
+                    "source quote not found",
+                    "source-backed value is missing",
+                    "source quote does not support",
+                    "no verified source citation:",
+                )
+                source_reference_error_count = sum(
+                    1
+                    for item in business.get("unresolved_items", [])
+                    if isinstance(item, str) and item.startswith(source_error_prefixes)
+                )
+                required_source_fields = {
+                    "invoice_number", "supplier_name", "currency", "net_amount",
+                    "vat_rate_percent", "vat_amount", "gross_amount",
+                }
+                cited_source_fields = {
+                    item.get("field")
+                    for item in source_refs
+                    if isinstance(item, dict) and isinstance(item.get("field"), str)
+                } if isinstance(source_refs, list) else set()
+                source_citation_status = (
+                    "VERIFIED"
+                    if required_source_fields.issubset(cited_source_fields)
+                    and source_reference_error_count == 0
+                    else "INCOMPLETE"
+                )
                 actual_fields = {
                     "invoice_number": business["invoice"]["invoice_number"],
                     "supplier_name": business["invoice"]["supplier_name"],
@@ -559,6 +594,9 @@ def run_spike(
                 "expected_status": expected_status,
                 "observed_status": observed_status,
                 "igor_status": igor_status,
+                "source_citation_status": source_citation_status,
+                "source_reference_count": source_reference_count,
+                "source_reference_error_count": source_reference_error_count,
                 "field_mismatches": mismatch,
                 "report_contains_igor_result": report_built,
                 "fully_correct": fully_correct,

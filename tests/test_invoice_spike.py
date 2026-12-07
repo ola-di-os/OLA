@@ -79,6 +79,9 @@ def test_mock_spike_runs_each_pdf_through_encrypted_store_business_runtime_and_i
     assert result["missed_intentional_errors"] == 0
     assert result["igor_verified"] == 24
     assert result["igor_blocked_or_failed"] == 0
+    assert all(item["source_citation_status"] == "VERIFIED" for item in result["case_results"])
+    assert all(item["source_reference_count"] >= 7 for item in result["case_results"])
+    assert all(item["source_reference_error_count"] == 0 for item in result["case_results"])
     assert result["model_evidence"] == "FIXTURE_MOCK_NOT_MODEL_QUALITY_EVIDENCE"
     assert result["raw_invoice_content_included"] is False
     assert result["raw_invoice_content_written_to_evidence"] is False

@@ -36,6 +36,16 @@ The current first-choice local model is `qwen3.5:4b`. This is a user-selected mo
 
     ollama list
 
+After dependencies are installed and the B5 branch is checked out, the one-command wrapper performs the local preflight, creates an ephemeral test key only in the current process, runs the single synthetic invoice, and prints a redacted numeric summary:
+
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\run_invoice_spike.ps1
+
+To compare the local 12B model without overwriting the 4B result, use a separate run and output directory:
+
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\\scripts\\run_invoice_spike.ps1 -Model gemma4:12b -OutputDir reports/invoice-spike/gemma4-12b/smoke
+
+The wrapper does not download or replace models, refuses cloud tags, and restores/removes all temporary OLA/Ollama key and runtime environment variables when it exits. Its output summary contains counts/statuses only, not PDF text or source quotes.
+
 Do not automatically download or replace models during the spike. Confirm the local Ollama daemon is running and verify that the intended model tag appears in the list.
 
 On the Quadro RTX 3000 with 6 GB VRAM, begin with the 4B model. The user-provided alternative `gemma4:12b` is larger than available VRAM and may offload work to RAM/CPU, so expect slower execution. Do not use `gemma4:cloud` with anything except these synthetic PDFs; a cloud model sends the prompt outside the laptop.
