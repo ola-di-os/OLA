@@ -30,42 +30,66 @@ The command writes:
 
 The example is not an approved or released customer report. The mock provider is labelled fixture / test_mock. CI has already executed the same mock path in the test suite; the command above materializes the PDF/expected files and human-readable JSON report in the working checkout.
 
-## 3. Configure a real Model A invocation
+## 3. Real Model A — local Ollama on Windows PowerShell (synthetic PDFs only)
 
-Run this only in an isolated pilot environment after selecting a provider/model and accepting its costs. Never commit secrets, paste them into source files, or place them in the Evidence Ledger.
+The current first-choice local model is `qwen3.5:4b`. This is a user-selected model for the first synthetic test, not a confirmed extraction-quality result. Confirm that it is installed before starting:
 
-Required document-key settings:
-- OLA_DOCUMENT_ENCRYPTION_KEYRING_JSON: keyring JSON loaded from the approved secret manager; each key must be canonical base64url for a 256-bit AES key;
-- OLA_DOCUMENT_ENCRYPTION_ACTIVE_KEY_ID: ID of the active key present in that keyring.
+    ollama list
 
-Required OpenAI settings:
-- OLA_LLM_MODE=required;
-- OLA_LLM_PROVIDER=openai;
-- OLA_LLM_MODEL set to the exact model approved for the pilot;
-- OPENAI_API_KEY injected at runtime by the secret manager.
+On the Quadro RTX 3000 with 6 GB VRAM, begin with the 4B model. The user-provided alternative `gemma4:12b` is larger than available VRAM and may offload work to RAM/CPU, so expect slower execution. Do not use `gemma4:cloud` with anything except these synthetic PDFs; a cloud model sends the prompt outside the laptop.
 
-PowerShell example (replace placeholders through the secret manager; do not put actual values in this file):
+### Create an ephemeral document-encryption key
+
+From the repository root, in the same PowerShell window that will run the spike:
+
+    Invoke-Expression (python scripts/invoice_spike_key.py | Out-String)
+
+The helper generates a new 256-bit key in memory and prints only two PowerShell assignments for `OLA_DOCUMENT_ENCRYPTION_KEYRING_JSON` and `OLA_DOCUMENT_ENCRYPTION_ACTIVE_KEY_ID`. The output is evaluated in the current PowerShell session; no key file is created. Do not copy the commands or key into Git, a log, Evidence Ledger or chat. Close the PowerShell window after the spike to discard the session variables.
+
+### Configure local Ollama
 
     $env:OLA_LLM_MODE = "required"
-    $env:OLA_LLM_PROVIDER = "openai"
-    $env:OLA_LLM_MODEL = "<approved-model-id>"
-    $env:OPENAI_API_KEY = "<injected-secret>"
-    $env:OLA_DOCUMENT_ENCRYPTION_KEYRING_JSON = "<injected-keyring-json>"
-    $env:OLA_DOCUMENT_ENCRYPTION_ACTIVE_KEY_ID = "<active-key-id>"
+    $env:OLA_LLM_PROVIDER = "ollama"
+    $env:OLA_LLM_MODEL = "qwen3.5:4b"
+    $env:OLA_LLM_TIMEOUT = "180"
+    $env:OLA_OLLAMA_NUM_CTX = "4096"
+    $env:OLA_OLLAMA_NUM_PREDICT = "1024"
 
-First run exactly one selected synthetic invoice:
+With no `OLLAMA_BASE_URL` override, the adapter uses `http://127.0.0.1:11434`. Keep it local for the local-data path. Do not set `OPENAI_API_KEY` for Ollama. The local invoice defaults are a 180-second request timeout, 4096 context tokens and up to 1024 generated tokens. `OLA_OLLAMA_NUM_CTX` accepts 2048–32768; `OLA_OLLAMA_NUM_PREDICT` accepts 128–2048 for invoice verification. These defaults are a conservative starting configuration for the 4B/6 GB laptop, not a promise of speed or extraction quality.
 
-    python scripts/invoice_spike.py --mode real --case-id invoice-003 --output-dir reports/invoice-spike/real-smoke
+### First run exactly one invoice
 
-Only after reviewing that result, run all 24:
+Allow up to two JSON retries (maximum three inference requests):
 
-    python scripts/invoice_spike.py --mode real --output-dir reports/invoice-spike/real-24
+    python scripts/invoice_spike.py --mode real --case-id invoice-003 --model qwen3.5:4b --max-model-calls 3 --output-dir reports/invoice-spike/qwen3.5-4b/smoke
 
-For a local Ollama provider, use OLA_LLM_PROVIDER=ollama, OLA_LLM_MODE=required, OLA_LLM_MODEL (or OLLAMA_MODEL) and a permitted OLLAMA_BASE_URL. The document-key variables remain required. Do not set OPENAI_API_KEY for Ollama. A local model is a real model invocation for this path, but may have hardware/runtime costs.
+Review `reports/invoice-spike/qwen3.5-4b/smoke/invoice-spike-real.json`. Check the extracted fields against the original synthetic PDF and expected fixture, the source quotes, IGOR result, JSON retry count, duration and model metadata. A syntactically valid JSON response does not itself mean that the values are correct.
 
-Real mode does not silently fall back to fixtures. It refuses to start if the required provider/document-key configuration is missing. The single-case command makes one Model A extraction call for one invoice; the full command processes all 24 and may make one provider request per invoice. The script uses a temporary document directory for the spike; it does not provision or persist a staging key or change staging configuration.
+### Then run the 24-case set
 
-The script has no internal spend-limit control. Before either real command, independently confirm that the selected provider account/project has an appropriate hard spending cap or approved budget. The environment check in this task could not inspect any provider billing limit, so no real request was made.
+Allow up to three requests per invoice (one initial request plus at most two JSON retries):
+
+    python scripts/invoice_spike.py --mode real --model qwen3.5:4b --max-model-calls 72 --output-dir reports/invoice-spike/qwen3.5-4b/real-24
+
+To compare the larger local model, use a separate output directory so the reports cannot overwrite one another:
+
+    python scripts/invoice_spike.py --mode real --model gemma4:12b --max-model-calls 72 --output-dir reports/invoice-spike/gemma4-12b/real-24
+
+The `--model` parameter overrides `OLA_LLM_MODEL` for that run only. The report records provider, model name, available parameter/file size and quantization metadata, per-invoice elapsed seconds, average and maximum duration, inference-call count and JSON retries. Model metadata is queried from Ollama's `/api/show` and `/api/tags`; those metadata lookups do not count as inference calls. If metadata is unavailable, the report marks it unavailable rather than guessing.
+
+### Hard cap and retry behavior
+
+`--max-model-calls` is a hard limit on actual inference requests. If omitted, it defaults to the number of selected invoices (1 for `--case-id`, 24 for the full set). A request that would exceed the limit is not sent; the run stops and writes a report with `BLOCKED_MODEL_CALL_LIMIT`. Use 3 for the one-invoice smoke test and 72 for the full 24-case set when permitting two retries per invoice.
+
+Only invalid JSON or a JSON object with the wrong exact schema is eligible for retry, at most twice. Source quote mismatches, missing source values, arithmetic discrepancies, unsupported VAT structure and IGOR failures are not retried or rewritten. They remain visible as `UNRESOLVED`, `DISCREPANCY` or `BLOCK`. If Ollama returns a response without a timestamp needed for a derived response fingerprint, the invocation fails closed.
+
+### OpenAI alternative
+
+For OpenAI, use a separately approved model and runtime-injected `OPENAI_API_KEY`, together with `OLA_LLM_MODE=required`, `OLA_LLM_PROVIDER=openai` and `OLA_LLM_MODEL`. The document-key variables from the helper are still required. OpenAI receives the invoice text outside the laptop; provider terms, retention, processing region and a hard spending cap must be approved before using any customer document.
+
+Real mode never falls back to fixtures. Mock mode remains separate and never calls a model provider. A local Ollama run is real-model evidence for the selected local model, but it does not establish accuracy on real customer invoices or demonstrate the quality of a future production model. The synthetic spike still stops before checkout, Stripe, Human Gate, signed report approval, release and delivery.
+
+The script has no provider-side billing or account spending control. For OpenAI, independently confirm a provider hard cap before making requests. For local Ollama, inference requests run on the configured Ollama endpoint and consume local hardware resources.
 
 ## 4. Review the real-model report
 
