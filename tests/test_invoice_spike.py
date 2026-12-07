@@ -16,7 +16,7 @@ from invoice_spike import run_spike
 def test_synthetic_invoice_fixture_set_contains_24_text_layer_pdfs_and_expectations(
     tmp_path,
 ):
-    fixture_root = tmp_path / "invoices"
+    fixture_root = ROOT / "tests" / "fixtures" / "invoices"
     cases = generate_invoice_fixtures(fixture_root)
 
     assert len(cases) == 24
@@ -39,10 +39,10 @@ def test_mock_spike_runs_each_pdf_through_encrypted_store_business_runtime_and_i
 ):
     result = run_spike(
         mode="mock",
-        fixtures_root=tmp_path / "fixtures",
+        fixtures_root=ROOT / "tests" / "fixtures" / "invoices",
         work_dir=tmp_path / "work",
-        output_dir=tmp_path / "reports",
-        write_example_report=False,
+        output_dir=ROOT / "reports" / "invoice-spike",
+        write_example_report=True,
     )
 
     assert result["total_invoices"] == 24
@@ -58,3 +58,10 @@ def test_mock_spike_runs_each_pdf_through_encrypted_store_business_runtime_and_i
     assert result["raw_invoice_content_included"] is False
     assert result["raw_invoice_content_written_to_evidence"] is False
     assert result["field_mismatches"] == {}
+    assert (ROOT / "reports" / "invoice-spike" / "invoice-spike-mock.json").is_file()
+    assert (
+        ROOT / "docs" / "invoice-pilot" / "examples"
+        / "synthetic-customer-report.json"
+    ).is_file()
+    assert len(list((fixture_root / "pdf").glob("*.pdf"))) == 24
+    assert len(list((fixture_root / "expected").glob("*.json"))) == 24
