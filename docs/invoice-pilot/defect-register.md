@@ -94,7 +94,7 @@ No secrets were inspected beyond presence checks. No values were printed, writte
 - `scripts/invoice_spike.py`: `--case-id`, `--model` and `--max-model-calls`; the call cap is checked before each inference request. By default the cap equals the number of selected invoices; 3 allows the initial request plus two retries for one invoice, 72 allows up to three requests per each of 24 invoices. A blocked invoice is excluded from accuracy counters. Report includes attempted/completed/not processed counts, per-invoice run time, average/max, provider, mode, model metadata, retry and request counts, and whether prompt source text left the machine. Timing covers runtime + IGOR + report construction, not PDF upload or metadata lookup.
 - `scripts/invoice_spike_key.py`: creates a temporary AES-256 key in memory and prints two session-scoped PowerShell assignments; it writes no key file. The helper is exclusively for the user's synthetic local test.
 - Tests: Ollama derived response ID and missing timestamp; exact JSON schema and token/context defaults; invalid budgets; retry success and exhaustion; IGOR response-kind checks; model-call hard cap; key helper output and no-file property; model metadata/data-location labelling.
-- Exact candidate SHA: `b4adeeb9397681e3609a26db8a2236a81de93120`. Python Package CI and selected workflows are currently pending/queued; no success claim is made for this code.
+- Latest implementation HEAD before this defect-register update: `15b9f5bc0221049d77558a8cd3af12fa98fb84a9`. Its 15 PR workflows were queued at last inspection; the Python Package CI run had not started. No PASS claim is made for the new Ollama/retry/cap changes.
 
 ### User-operated local run
 
