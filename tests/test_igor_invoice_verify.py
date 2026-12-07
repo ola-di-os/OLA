@@ -13,7 +13,9 @@ from test_invoice_runtime import _prepare, _extraction, _fake_model
 from test_invoice_document_upload import _build_pdf
 
 
-def _invoice_execution(monkeypatch, tmp_path, output=None, pdf_content=None):
+def _invoice_execution(
+    monkeypatch, tmp_path, output=None, pdf_content=None, model_overrides=None
+):
     tenant_id, requester_id, task, context, manifest = _prepare(
         monkeypatch, tmp_path, pdf_content=pdf_content
     )
@@ -21,7 +23,9 @@ def _invoice_execution(monkeypatch, tmp_path, output=None, pdf_content=None):
     monkeypatch.setattr(
         business_runtime,
         "_invoke_llm",
-        lambda agent, prompt, model_context: _fake_model(extracted),
+        lambda agent, prompt, model_context: _fake_model(
+            extracted, **(model_overrides or {})
+        ),
         raising=False,
     )
     result = business_runtime.run_invoice_verify(
@@ -58,14 +62,18 @@ def _invoice_execution(monkeypatch, tmp_path, output=None, pdf_content=None):
     return tenant_id, task, context, manifest, result, records, expected_context
 
 
-def _verify(task, result, records, context, run_id):
+def _verify(
+    task, result, records, context, run_id,
+    expected_provider="openai",
+    expected_model="ci-invoice-model-2026-12",
+):
     return IgorVerifier().verify_records(
         records,
         "a" * 40,
         task,
         result,
-        expected_provider="openai",
-        expected_model="ci-invoice-model-2026-12",
+        expected_provider=expected_provider,
+        expected_model=expected_model,
         expected_run_id=run_id,
         expected_context=context,
     )
@@ -290,3 +298,56 @@ def test_igor_blocks_model_extraction_that_conflicts_with_original_pdf(
     assert result["business_result"]["verification_status"] == "DISCREPANCY"
     assert verification.status == "BLOCK", verification
     assert verification.checks["invoice_business_result"] is False
+
+
+
+def test_igor_accepts_ollama_derived_response_fingerprint_as_derived_not_provider_id(
+    monkeypatch, tmp_path
+):
+    ollama_id = "ollama:derived:" + hashlib.sha256(
+        b"model-created-at-and-response-content"
+    ).hexdigest()
+    overrides = {
+        "provider": "ollama",
+        "model": "qwen3.5:4b",
+        "response_id": ollama_id,
+        "response_id_kind": "derived_response_fingerprint",
+    }
+    _tenant, task, _context, _manifest, result, records, expected = _invoice_execution(
+        monkeypatch, tmp_path, model_overrides=overrides
+    )
+
+    verification = _verify(
+        task,
+        result["final_result"],
+        records,
+        expected,
+        result["run_id"],
+        expected_provider="ollama",
+        expected_model="qwen3.5:4b",
+    )
+
+    assert result["business_result"]["model"]["response_id"] == ollama_id
+    assert result["business_result"]["model"]["response_id_kind"] == (
+        "derived_response_fingerprint"
+    )
+    assert verification.status == "VERIFIED", verification
+
+
+def test_igor_rejects_mislabeled_ollama_fingerprint_as_provider_assigned_id(
+    monkeypatch, tmp_path
+):
+    overrides = {
+        "provider": "ollama",
+        "model": "qwen3.5:4b",
+        "response_id": "ollama:derived:" + "a" * 64,
+        "response_id_kind": "derived_response_fingerprint",
+    }
+    _tenant, _task, _context, _manifest, result, _records, expected = _invoice_execution(
+        monkeypatch, tmp_path, model_overrides=overrides
+    )
+    changed = json.loads(canonical_json(result["final_result"]))
+    changed["model"]["response_id_kind"] = "provider_response_id"
+
+    with pytest.raises(ValueError, match="real Model A provenance is incomplete"):
+        IgorVerifier()._verify_invoice_business_result(changed, expected)
