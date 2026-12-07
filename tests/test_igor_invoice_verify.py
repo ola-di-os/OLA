@@ -184,6 +184,10 @@ def test_nina_execution_passes_final_business_result_and_context_to_igor(
     assert len(verified_result_objects) == 1
     assert result["decision_report"]["business_result"] is verified_result_objects[0]
     assert (
+        canonical_json(result["decision_report"]["business_result"]).encode("utf-8")
+        == canonical_json(verified_result_objects[0]).encode("utf-8")
+    )
+    assert (
         result["decision_report"]["business_result_sha256"]
         == result["business_result_sha256"]
     )
@@ -205,6 +209,36 @@ def test_nina_execution_passes_final_business_result_and_context_to_igor(
     assert "Example GmbH" not in records[-2].payload_json
     assert "1000.00" not in records[-2].payload_json
 
+    candidate_records = [
+        record for record in records if record.record_type == "decision.candidate"
+    ]
+    assert len(candidate_records) == 1
+    candidate_payload = json.loads(candidate_records[0].payload_json)
+    assert candidate_records[0].id in result["decision_report"]["evidence_ids"]
+    assert candidate_payload["decision_report_sha256"] == (
+        result["decision_report"]["report_sha256"]
+    )
+
+
+
+def test_igor_classifies_missing_currency_as_unresolved_not_discrepancy(
+    monkeypatch, tmp_path
+):
+    output = _extraction()
+    output["currency"] = None
+    output["source_refs"] = [
+        reference for reference in output["source_refs"]
+        if reference["field"] != "currency"
+    ]
+    result_data = _invoice_execution(monkeypatch, tmp_path, output=output)
+    _tenant, task, _context, _manifest, result, records, expected = result_data
+
+    assert result["business_result"]["verification_status"] == "UNRESOLVED"
+    verification = _verify(
+        task, result["final_result"], records, expected, result["run_id"]
+    )
+    assert verification.status == "VERIFIED", verification
+    assert verification.checks["invoice_business_result"] is True
 
 
 def test_igor_verifies_a_source_supported_invoice_discrepancy(
