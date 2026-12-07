@@ -118,7 +118,10 @@ def _case(
         add_field("invoice_date", labels["date"], invoice_date, date_display)
         add_field("currency", labels["currency"], currency, currency)
         add_field("net_amount", labels["net"], net_amount, net_display)
-        add_field("vat_rate_percent", labels["rate"], vat_rate_percent, rate_display + "%")
+        add_field(
+            "vat_rate_percent", labels["rate"], vat_rate_percent,
+            (str(rate_display) + "%") if rate_display is not None else None,
+        )
         add_field("vat_amount", labels["vat"], vat_amount, vat_display)
         add_field("gross_amount", labels["gross"], gross_amount, gross_display)
 
