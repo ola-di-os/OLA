@@ -156,6 +156,19 @@ def test_nina_execution_passes_final_business_result_and_context_to_igor(
         lambda agent, prompt, model_context: _fake_model(output),
         raising=False,
     )
+    verified_result_objects = []
+    original_verify_records = IgorVerifier.verify_records
+
+    def _capture_igor_result(self, records, expected_commit, expected_task,
+                             expected_result, *args, **kwargs):
+        if kwargs.get("expected_context") is not None:
+            verified_result_objects.append(expected_result)
+        return original_verify_records(
+            self, records, expected_commit, expected_task, expected_result,
+            *args, **kwargs,
+        )
+
+    monkeypatch.setattr(IgorVerifier, "verify_records", _capture_igor_result)
 
     result = nina_execution.run_nina_task(
         tenant_id,
@@ -168,6 +181,12 @@ def test_nina_execution_passes_final_business_result_and_context_to_igor(
     assert result["igor"]["status"] == "VERIFIED", result["igor"]
     assert result["provenance"]["status"] == "VERIFIED"
     assert result["business_result_sha256"]
+    assert len(verified_result_objects) == 1
+    assert result["decision_report"]["business_result"] is verified_result_objects[0]
+    assert (
+        result["decision_report"]["business_result_sha256"]
+        == result["business_result_sha256"]
+    )
 
     with SessionLocal() as db:
         records = db.query(EvidenceRecord).filter(
