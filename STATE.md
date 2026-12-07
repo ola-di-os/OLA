@@ -3,11 +3,11 @@
 ## Aktualny stan
 Etykiety: **DOWÓD** = uruchomione i potwierdzone; **KOD** = implementacja/inspekcja bez realnego uruchomienia; **NIESPRAWDZONE** = brak wyniku.
 - Repo: `ola-di-os/OLA`; gałąź `feature/b5-paid-invoice-e2e-20261207`; PR #2: [B5 invoice verification](https://github.com/ola-di-os/OLA/pull/2), **open Draft**, nie scalony.
-- Ostatni PR HEAD z kompletnym wynikiem 16/16: `e13abdedf35f2c3c89afb770791a3717cd6243c8`. Kod/test SHA: `1bc1c37347652f97346f185ecdecf45fa01c0749`. Późniejsze commity są wyłącznie dokumentacyjne (`STATE.md` i defect register); kod nie zmienił się od `1bc1c37`. Dla najnowszego checkpointu `STATE.md` nie ma jeszcze osobnego zestawu workflow runów.
-- **DOWÓD:** bieżący PR HEAD `e13abde`: **16/16 workflowów PR PASS, 0 FAIL**. Run IDs: `47804267818`, `47804267787`, `47804267745`, `47804267880`, `47804267722`, `47804267720`, `47804267915`, `47804267881`, `47804267728`, `47804267932`, `47804267766`, `47804267737`, `47804267703`, `47804267733`, `47804268004`, `47804267802`.
-- **DOWÓD:** push dla bieżącego HEAD: Python Package CI PASS (`47804256852`). Dla dokładnego kod/test SHA `1bc1c37` dodatkowo oba push workflowy PASS: Python Package CI (`47802938128`) i Windows Validation (`47802937600`). Dla `1bc1c37` było 16/16 PR + 2/2 push.
-- **DOWÓD:** Windows Validation PR dla bieżącego HEAD (`47804267728`) — instalacja, lint, `pytest -q tests` i `pytest -q contract_tests` PASS. 13 testów PostgreSQL pominięto z powodu braku `OLA_TEST_POSTGRES_URL`. To GitHub-hosted `windows-latest`, nie fizyczny laptop.
-- Ograniczenie Product Gate: run `47804267880` zakończony PASS; kroki weryfikujące realny sześci-agentowy runtime i NINA→IGOR→Human Gate zostały **skipped**. PASS workflowu nie dowodzi wykonania tych dwóch kroków.
+- Aktualny branch/PR HEAD: `2fa07198f4838b3f8d64e052d1139c2d2d442a07`; kod/test SHA: `1bc1c37347652f97346f185ecdecf45fa01c0749`. Porównanie potwierdza, że późniejsze commity zmieniły wyłącznie `STATE.md` i `docs/invoice-pilot/defect-register.md`; aplikacja i testy nie zmieniły się. Dla najnowszego checkpointu `STATE.md` nie ma jeszcze osobnego zestawu workflow runów.
+- **DOWÓD:** bieżący PR HEAD `2fa0719`: **16/16 workflowów PR PASS, 0 FAIL**. Run IDs: `47805518095`, `47805518155`, `47805518030`, `47805518199`, `47805518029`, `47805518172`, `47805518370`, `47805518112`, `47805518055`, `47805518053`, `47805518024`, `47805518043`, `47805518158`, `47805517992`, `47805518260`, `47805518154`.
+- **DOWÓD:** push dla bieżącego HEAD `2fa0719`: Python Package CI PASS (`47805507919`). Dla kod/test SHA `1bc1c37` dodatkowo oba push workflowy PASS: Python Package CI (`47802938128`) i Windows Validation (`47802937600`); ten kod ma 16/16 PR + 2/2 push.
+- **DOWÓD:** Windows Validation PR dla bieżącego HEAD (`47805518154`) — instalacja, lint, `pytest -q tests` i `pytest -q contract_tests` PASS. 13 testów PostgreSQL pominięto z powodu braku `OLA_TEST_POSTGRES_URL`. To GitHub-hosted `windows-latest`, nie fizyczny laptop.
+- Ograniczenie Product Gate: run `47805518199` zakończony PASS; kroki weryfikujące realny sześci-agentowy runtime i NINA→IGOR→Human Gate zostały **skipped**. PASS workflowu nie dowodzi wykonania tych dwóch kroków.
 
 ## Cel i kryterium odbioru
 Pierwszy płatny przepływ: oryginalny PDF → `invoice.verify@1.0.0` → realny Model A → kontrole źródłowe i arytmetyczne → IGOR → raport → niezależny reviewer → dostarczenie klientowi. Odbiór wymaga dowodu realnego modelu oraz pełnego Stripe test E2E; zielone CI i mock nie wystarczą.
@@ -31,7 +31,7 @@ Pierwszy płatny przepływ: oryginalny PDF → `invoice.verify@1.0.0` → realny
 
 ## Co działa i ma dowód
 - **DOWÓD:** mock 24/24: PDF upload → runtime → IGOR → report; 13/13 anomalii, 0 false alarms, 0 missed, 0 field mismatches, IGOR 24/24 (SHA `382fbb6`). Mock nie dowodzi jakości LLM.
-- **DOWÓD:** 16/16 PR checks dla bieżącego HEAD `e13abde`; 1/1 push CI dla tego HEAD. Windows PR run `47804267728` PASS.
+- **DOWÓD:** 16/16 PR checks i 1/1 push CI dla bieżącego HEAD `2fa0719`; Windows PR run `47805518154` PASS.
 - **DOWÓD:** kod/test SHA `1bc1c37`: 16/16 PR + 2/2 push PASS; Windows push i PR przeszły. Test Windows wymusił UTF-8 w `tests/test_team_dashboard.py`, usuwając błąd CP1252 dla polskiego znaku `ź`.
 - **KOD:** adapter Ollama ze structured JSON, pochodnym fingerprintem odpowiedzi, maks. 2 retry JSON, limitem żądań, metrykami i etykietą lokalności.
 - **KOD:** `scripts/invoice_spike_key.py` generuje klucz AES-256 w pamięci i wypisuje dwa tymczasowe assignments PowerShell; nie zapisuje klucza do pliku.
