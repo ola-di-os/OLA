@@ -121,7 +121,7 @@ def test_live_ollama_planner_uses_json_format_and_sufficient_token_budget(monkey
             pass
 
         def json(self):
-            return {"message": {"content": '{"nodes":[]}'}, "done": True}
+            return {"message": {"content": '{"nodes":[]}'}, "done": True, "created_at": "2026-12-07T00:00:00Z"}
 
     def fake_post(url, **kwargs):
         calls.append((url, kwargs))

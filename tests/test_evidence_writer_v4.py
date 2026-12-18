@@ -107,3 +107,57 @@ def test_locked_v4_writer_refuses_to_extend_invalid_existing_chain(monkeypatch):
             db.rollback()
         else:
             raise AssertionError("writer appended to an invalid evidence chain")
+
+
+
+def test_locked_v4_writer_accepts_preallocated_canonical_record_id(monkeypatch):
+    keys = _configure_keyring(monkeypatch)
+    tenant_id = "writer-v4-preallocated-id"
+    reserved_id = "9c2a85c6-1de4-42af-bb91-8de25347b7a3"
+    with SessionLocal() as db:
+        begin_write_transaction(db, tenant_id=tenant_id)
+        appended = append_evidence_v4_locked(
+            db,
+            tenant_id,
+            "decision.candidate",
+            {"run_id": "r-reserved", "decision_report_sha256": "a" * 64},
+            keyring=Keyring(keys=keys, active_key_id="writer-k1"),
+            record_id=reserved_id,
+        )
+        db.commit()
+
+    assert appended["id"] == reserved_id
+    with SessionLocal() as db:
+        rows = db.scalars(
+            select(EvidenceRecord).where(EvidenceRecord.tenant_id == tenant_id)
+            .order_by(EvidenceRecord.seq.asc())
+        ).all()
+    records = [{
+        "id": row.id, "tenant_id": row.tenant_id, "seq": row.seq,
+        "record_type": row.record_type, "payload_json": row.payload_json,
+        "prev_hash": row.prev_hash, "record_hash": row.record_hash,
+    } for row in rows]
+    assert len(rows) == 1
+    assert rows[0].id == reserved_id
+    assert verify_chain(records) == (True, "ok")
+    assert "record_id" not in json.loads(rows[0].payload_json)
+
+
+def test_locked_v4_writer_rejects_noncanonical_preallocated_record_id(monkeypatch):
+    keys = _configure_keyring(monkeypatch)
+    with SessionLocal() as db:
+        begin_write_transaction(db, tenant_id="writer-v4-invalid-id")
+        try:
+            append_evidence_v4_locked(
+                db,
+                "writer-v4-invalid-id",
+                "decision.candidate",
+                {"run_id": "r-invalid"},
+                keyring=Keyring(keys=keys, active_key_id="writer-k1"),
+                record_id="NOT-A-UUID",
+            )
+        except ValueError as exc:
+            assert "canonical UUID" in str(exc)
+            db.rollback()
+        else:
+            raise AssertionError("writer accepted a non-canonical preallocated record id")

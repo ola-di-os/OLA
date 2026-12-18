@@ -140,6 +140,13 @@ def _execution_context(db, job: CheckoutExecutionJob):
         raise PaidOrderExecutionRejected(409, "checkout or payment evidence does not match the approved order")
     if hashlib.sha256(job.task.encode("utf-8")).hexdigest() != order.request_hash:
         raise PaidOrderExecutionRejected(409, "execution task does not match the paid order scope")
+    # Reject every paid task outside the one implemented service before
+    # verifying/consuming the one-use approval nonce.
+    from .invoice_contract import InvoiceContractError, parse_invoice_intent
+    try:
+        parse_invoice_intent(job.task)
+    except InvoiceContractError as exc:
+        raise PaidOrderExecutionRejected(409, f"paid service intent rejected: {exc}") from None
     try:
         signed_payload, envelope_digest = verify_paid_order_signed_approval(
             db,
@@ -284,11 +291,18 @@ def execute_paid_order_job(job_id: str, *, runner=None, now: int | None = None,
         requester_id = control.requester_id
         task = job.task
         order_id = job.order_id
+        request_hash = order.request_hash
 
-    execution_context = {"order_id": order_id, "execution_job_id": job_id}
+    execution_context = {
+        "order_id": order_id,
+        "execution_job_id": job_id,
+        "request_hash": request_hash,
+        "requester_id": requester_id,
+        "task_hash": hashlib.sha256(task.encode("utf-8")).hexdigest(),
+    }
     try:
         result = execute(
-            tenant_id, requester_id, task, ["safe_expression"],
+            tenant_id, requester_id, task, ["invoice.verify"],
             execution_context=execution_context,
         )
         if not isinstance(result, dict):
@@ -364,12 +378,21 @@ def execute_paid_order_job(job_id: str, *, runner=None, now: int | None = None,
         job.run_id = public_result.get("run_id")
         job.result_json = json.dumps(public_result, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         job.error_code = error_code
-        evidence_type = "revenue.execution_completed" if result is not None else "revenue.execution_failed"
+        evidence_type = (
+            "revenue.execution_completed"
+            if result is not None and final_status == "EXECUTED_REVIEW_REQUIRED"
+            else "revenue.execution_blocked"
+            if result is not None
+            else "revenue.execution_failed"
+        )
         _append_locked(db, job.tenant_id, evidence_type, {
             "order_id": order_id, "execution_job_id": job_id,
             "approval_record_hash": job.approval_record_hash,
             "started_evidence_id": start_evidence["id"],
             "run_id": public_result.get("run_id"),
+            "request_hash": request_hash,
+            "service_id": "invoice.verify",
+            "service_version": "1.0.0",
             "status": final_status,
             "decision_report_sha256": public_result.get("decision_report_sha256"),
             "error_code": error_code,
