@@ -79,6 +79,33 @@ def parse_invoice_intent(task):
     return value
 
 
+
+def maybe_parse_invoice_intent(task):
+    """Return the canonical invoice intent, or None for an existing generic task.
+
+    JSON objects that declare a versioned service contract are never silently
+    downgraded to generic execution when malformed or unsupported.
+    """
+    if not isinstance(task, str) or not task:
+        raise InvoiceContractError("task must be a non-empty string")
+    if task.startswith("INVOICE_JSON:"):
+        raise InvoiceContractError("legacy invoice JSON is not a paid invoice.verify service intent")
+    try:
+        value = json.loads(task)
+    except (TypeError, ValueError):
+        if (
+            "invoice.verify" in task
+            or CONTRACT_ID in task
+            or '"service_id"' in task
+        ):
+            raise InvoiceContractError("service intent is invalid JSON") from None
+        return None
+    if isinstance(value, dict) and {
+        "contract", "service_id", "service_version", "document", "model_profile"
+    }.intersection(value):
+        return parse_invoice_intent(task)
+    return None
+
 def build_invoice_intent(document_id, document_sha256):
     """Build the exact canonical intent string hashed and signed by checkout."""
     value = {
