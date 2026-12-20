@@ -527,14 +527,15 @@ def test_worker_blocks_signed_approval_when_evidence_tip_advances_before_dispatc
     assert nonce_rows == []
 
 
-def test_worker_rejects_non_invoice_paid_task_before_nonce_consumption(monkeypatch):
+def test_worker_preserves_generic_paid_task_safe_expression_dispatch(monkeypatch):
     from sqlalchemy import select
     from app.database import SessionLocal
-    from app.models import CheckoutExecutionJob, CheckoutOrder, HumanGateApprovalNonce
-    from app.paid_order_execution import execute_paid_order_job, PaidOrderExecutionRejected
+    from app.models import CheckoutExecutionJob, CheckoutOrder, HumanGateApprovalNonce, EvidenceRecord
+    from app.paid_order_execution import execute_paid_order_job
     from test_paid_order_approval import _seed_paid_order, _approve_signed
 
-    ctx = _seed_paid_order(monkeypatch, task="calculate 100 + 20")
+    task = "calculate 100 + 20"
+    ctx = _seed_paid_order(monkeypatch, task=task)
     assert _approve_signed(ctx, monkeypatch).status_code == 200
     with SessionLocal() as db:
         job = db.scalar(select(CheckoutExecutionJob).where(
@@ -543,25 +544,52 @@ def test_worker_rejects_non_invoice_paid_task_before_nonce_consumption(monkeypat
         job_id = job.id
 
     runner_calls = []
-    def forbidden_runner(*args, **kwargs):
-        runner_calls.append(True)
-        raise AssertionError("invalid paid task reached the NINA runner")
 
-    with pytest.raises(PaidOrderExecutionRejected) as rejected:
-        execute_paid_order_job(job_id, runner=forbidden_runner)
-    assert rejected.value.code == 409
-    assert "service intent rejected" in str(rejected.value)
-    assert runner_calls == []
+    def blocked_runner(tenant_id, requester_id, received_task, requested_tools, *, execution_context=None):
+        runner_calls.append({
+            "tenant_id": tenant_id,
+            "requester_id": requester_id,
+            "task": received_task,
+            "requested_tools": requested_tools,
+            "execution_context": execution_context,
+        })
+        return {
+            "run_id": "generic-safe-expression-blocked",
+            "nina": {"status": "BLOCK"},
+            "igor": {"status": "UNKNOWN"},
+            "provenance": {"status": "BLOCK"},
+            "replay_verification": {"status": "UNKNOWN"},
+            "decision_report": {},
+            "status": "BLOCK",
+        }
+
+    result = execute_paid_order_job(job_id, runner=blocked_runner)
+    assert len(runner_calls) == 1
+    assert runner_calls[0]["task"] == task
+    assert runner_calls[0]["requested_tools"] == ["safe_expression"]
+    assert result["status"] == "EXECUTED_BLOCKED"
+    assert result["customer_delivery"] == "NOT_DELIVERED"
+
     with SessionLocal() as db:
         job = db.get(CheckoutExecutionJob, job_id)
         order = db.get(CheckoutOrder, ctx["order_id"])
         nonce_rows = db.scalars(select(HumanGateApprovalNonce).where(
             HumanGateApprovalNonce.tenant_id == ctx["tenant_id"]
         )).all()
-    assert job.status == "BLOCKED"
-    assert job.attempt_count == 0
-    assert order.status == "BLOCKED"
-    assert nonce_rows == []
+        evidence = db.scalars(select(EvidenceRecord).where(
+            EvidenceRecord.tenant_id == ctx["tenant_id"]
+        )).all()
+        completion = [row for row in evidence if row.record_type == "revenue.execution_blocked"]
+
+    assert job.status == "EXECUTED_BLOCKED"
+    assert job.attempt_count == 1
+    assert order.status == "EXECUTED_BLOCKED"
+    assert len(nonce_rows) == 1
+    assert nonce_rows[0].consumed_at is not None
+    assert completion
+    payload = json.loads(completion[-1].payload_json)
+    assert payload["request_hash"] == ctx["request_hash"]
+    assert "service_id" not in payload
 
 
 
