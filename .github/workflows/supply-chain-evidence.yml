@@ -115,6 +115,29 @@ jobs:
           tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
           /tmp/gitleaks --version
 
+      - name: Verify exact Gitleaks false-positive allowlist
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          expected = {
+              "210a5207d8979bf4f0697849d7351c34a10e0ccf:tests/test_staging_safety.py:generic-api-key:11",
+              "210a5207d8979bf4f0697849d7351c34a10e0ccf:tests/test_staging_safety.py:generic-api-key:34",
+              "5966fe03e16ad6e95828e480d3bf70d6972066ba:tests/test_checkout_idempotency.py:generic-api-key:381",
+          }
+          actual = {
+              line.strip()
+              for line in Path(".gitleaksignore").read_text(encoding="utf-8").splitlines()
+              if line.strip()
+          }
+          if actual != expected:
+              raise SystemExit(
+                  f"Unexpected .gitleaksignore contents: expected exactly {len(expected)} fingerprints, got {len(actual)}"
+              )
+          print("GITLEAKS_ALLOWLIST_EXACT=PASS")
+          PY
+
       - name: Secret scan
         shell: bash
         run: |

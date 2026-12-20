@@ -10,7 +10,7 @@ Default branch: `main`
 - Historical mainline is recovered on `recovery/historical-mainline-20261220`; this branch contains the current continuity documents.
 - B5 code integration commit on recovery: `bb2252452095e1e4006fe9f735bcd323c9c98038`.
 - B5 source PR [#5](https://github.com/ola-di-os/OLA/pull/5) head: `264fd8b96441f43ababf43861040d9374460e16c`; it was rebase-merged into recovery, not `main`.
-- Recovery compares to `main`: 419 commits ahead, 0 behind; 157 files changed, 19,387 additions, 581 deletions.
+- Recovery compares to `main`: 420 commits ahead, 0 behind; 158 files changed, 19,406 additions, 582 deletions.
 - B5 PR [#2](https://github.com/ola-di-os/OLA/pull/2) had previously merged into `security/human-gate-postmerge-recovery-20261204` at `f67dc014d0c2ab3ff5d82bf9181ece69bd73e226`, not `main`. Its invoice implementation is now integrated into the recovery mainline through PR #5.
 - The PR #5 head and recovery code commit have identical Git trees. CI was run against PR head 264fd and its PR merge ref; the final PR to `main` must run the full gate set against its own exact head SHA.
 
@@ -61,3 +61,11 @@ NINA audit clarification:
 B5 is integrated into the recovered historical mainline branch, not the default branch. The candidate passed the PR CI suite with the conditional skips described above. **Do not call OLA production-ready or revenue-generating.** Next step is the final PR from recovery to `main`, with the exact-head production/supply-chain gate, after continuity documents and remaining review boundaries are reconciled.
 
 Authoritative task states remain in `.ola/continuity/registry.json`; this file is the current state summary; `.ola/continuity/MASTER_CHECKLIST.md` is the execution checklist; `docs/HISTORY.md` records dated milestones.
+
+
+## Final consolidation PR #6 — supply-chain follow-up
+
+- PR [#6](https://github.com/ola-di-os/OLA/pull/6) is open as Draft against `main`; exact-head production/supply-chain checks are running.
+- The initial full-history Gitleaks scan found three findings in test files. Source context review identified them as a deterministic test pepper and a legacy test idempotency identifier, not production credentials.
+- Added only the three exact Gitleaks fingerprints to `.gitleaksignore`; the supply-chain workflow now asserts that the allowlist contains exactly those three entries before scanning.
+- The allowlist does not exclude test directories, files, rules, or commits. The updated exact-head Gitleaks rerun must pass before merge.

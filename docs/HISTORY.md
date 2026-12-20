@@ -16,7 +16,7 @@ This file records verified repository-level milestones. It does not replace Git 
 
 - B5 integration PR [#5](https://github.com/ola-di-os/OLA/pull/5) was rebase-merged into `recovery/historical-mainline-20261220`, not `main`.
 - PR #5 source head: `264fd8b96441f43ababf43861040d9374460e16c`; B5 code integration commit: `bb2252452095e1e4006fe9f735bcd323c9c98038`. The recovery commit has the same tree and parent as the tested PR head; the final PR to `main` must still run exact-head production checks.
-- Recovery branch compares to `main` at 419 commits ahead / 0 behind, 157 changed files, +19,387 / -581.
+- Recovery branch compares to `main` at 420 commits ahead / 0 behind, 158 changed files, +19,406 / -581.
 - All 20 workflow statuses associated with PR #5 head ended SUCCESS. Conditional OpenAI-specific runtime/IGOR steps were skipped where no credential was configured; E2E Stripe was deferred.
 - Executed gates included Windows Validation, Python Package CI, PostgreSQL paid-order contract, Evidence Graph, Evidence Cryptography V4/V5, Decision Evidence, NINA TDD, NINA/IGOR, Project Continuity, Local Staging, Provenance Mutation, Provenance Final, State Continuity, Runtime Stress, Revenue Surface, E2E, Product Gate and Ollama Real Runtime.
 - Local Staging verified 11 checks, tamper rejection, restart persistence and backup restore, but its artifact explicitly says `LOCAL_CI_ONLY`, `publicly_deployed=false`, `system_acceptance=NOT_VERIFIED`.
@@ -34,3 +34,12 @@ This file records verified repository-level milestones. It does not replace Git 
 - Added `STATE.md`, `.ola/continuity/MASTER_CHECKLIST.md`, and the current reconciliation note in `.ola/continuity/registry.json` to the recovery branch.
 - Preserved the existing 10 registry task records and all historical source links; inventory remains incomplete.
 - The final PR to `main` has not yet been created. `main` remains unchanged.
+
+
+## 2026-12-20 — Gitleaks false-positive triage on final PR #6
+
+- The initial full-history Gitleaks scan on final PR #6 reported three `generic-api-key` findings in test files.
+- Exact source review identified the values as a deterministic test-only API-key pepper fixture and a legacy checkout idempotency test identifier; no production credential was identified.
+- Added the three exact report fingerprints to `.gitleaksignore`; no file, directory, commit range or rule is broadly excluded.
+- Added a supply-chain workflow assertion requiring exactly those three fingerprints before the full-history scan.
+- The new PR #6 head must pass a fresh full-history Gitleaks scan and the final production gate before merge.

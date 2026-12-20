@@ -25,8 +25,8 @@ Current state summary: `STATE.md`
 | `main` HEAD observed | `f0a568b61b26836e66b138fb5b8ee61f5dd112b0` |
 | Recovery branch | `recovery/historical-mainline-20261220` |
 | B5 code integration commit | `bb2252452095e1e4006fe9f735bcd323c9c98038` |
-| Recovery vs main | 419 ahead / 0 behind |
-| Recovery diff vs main | 157 files; +19,387 / -581 |
+| Recovery vs main | 420 ahead / 0 behind |
+| Recovery diff vs main | 158 files; +19,406 / -582 |
 | B5 source PR | [#2](https://github.com/ola-di-os/OLA/pull/2), merged to security branch |
 | B5 integration PR | [#5](https://github.com/ola-di-os/OLA/pull/5), rebase-merged to recovery branch |
 | PR #5 source head | `264fd8b96441f43ababf43861040d9374460e16c` |
@@ -108,3 +108,13 @@ Do not merge to `main` until:
 ## Current decision
 
 **B5 is integrated into the recovery branch only. `main` is unchanged.** Inventory remains incomplete. The product is not yet production-ready or revenue-generating. The next controlled step is the final PR to `main` after exact-head final gates and branch governance are verified.
+
+
+## Final PR #6 — Gitleaks follow-up
+
+- [x] Review all three full-history Gitleaks findings at their exact commit/path/line.
+- [x] Confirm findings are test-only placeholders: deterministic API-key pepper fixture and legacy checkout idempotency identifier; no live credential identified.
+- [x] Add only the three exact fingerprints to `.gitleaksignore`.
+- [x] Add a workflow assertion that the allowlist contains exactly those three fingerprints and no additional entries.
+- [ ] Re-run full-history Gitleaks on the updated PR #6 head and require PASS.
+- [ ] Re-run the exact-head Supply Chain Evidence Gate and final production gate.
