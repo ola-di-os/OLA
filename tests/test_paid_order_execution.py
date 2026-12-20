@@ -529,6 +529,7 @@ def test_worker_blocks_signed_approval_when_evidence_tip_advances_before_dispatc
 
 def test_worker_preserves_generic_paid_task_safe_expression_dispatch(monkeypatch):
     import hashlib
+    import json
     from sqlalchemy import select
     from app.database import SessionLocal
     from app.models import CheckoutExecutionJob, CheckoutOrder, EvidenceRecord
