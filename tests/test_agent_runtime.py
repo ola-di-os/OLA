@@ -314,7 +314,7 @@ def test_ollama_remote_https_uses_explicitly_allowlisted_host(monkeypatch):
             return None
 
         def json(self):
-            return {"message": {"content": "advisory output"}}
+            return {"message": {"content": "advisory output"}, "created_at": "2026-12-07T00:00:00Z"}
 
     calls = []
     def fake_post(url, **kwargs):

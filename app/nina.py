@@ -1,10 +1,12 @@
 from dataclasses import dataclass
+import hashlib
 import uuid
 
 from .agent_runtime import run_agent_task
 
 
-REGISTERED_TOOLS = ("safe_expression", "local_mcp_tool_registry.sha256", "llm_agent")
+REGISTERED_TOOLS = ("safe_expression", "local_mcp_tool_registry.sha256", "llm_agent", "invoice.verify")
+MAX_REQUESTED_TOOLS = 3
 
 
 @dataclass(frozen=True)
@@ -25,7 +27,7 @@ class NinaTask:
             raise ValueError("requested_tools must contain only non-empty strings")
         if not requested_tools:
             raise ValueError("requested_tools must not be empty")
-        if len(requested_tools) > len(REGISTERED_TOOLS):
+        if len(requested_tools) > MAX_REQUESTED_TOOLS:
             raise ValueError("requested_tools must be bounded")
         if len(set(requested_tools)) != len(requested_tools):
             raise ValueError("requested_tools must not contain duplicates")
@@ -68,7 +70,7 @@ class NinaOrchestrator:
             allowed_tools=task.requested_tools,
         )
 
-    def execute(self, task: NinaTask):
+    def execute(self, task: NinaTask, *, requester_id=None, execution_context=None):
         decision = self.plan(task)
         if decision.status != "ALLOW":
             return {
@@ -76,6 +78,54 @@ class NinaOrchestrator:
                 "decision": decision,
                 "status": "BLOCK",
                 "reason": decision.reason,
+            }
+        if "invoice.verify" in task.requested_tools:
+            if (
+                task.requested_tools != ("invoice.verify",)
+                or not isinstance(requester_id, str) or not requester_id
+                or not isinstance(execution_context, dict)
+                or not {
+                    "order_id", "execution_job_id", "request_hash",
+                    "requester_id", "task_hash",
+                }.issubset(execution_context)
+                or execution_context.get("requester_id") != requester_id
+            ):
+                return {
+                    "task_id": task.task_id,
+                    "decision": decision,
+                    "status": "BLOCK",
+                    "reason": "invoice.verify requires an exclusive paid-order service context",
+                }
+            from .invoice_contract import InvoiceContractError, parse_invoice_intent
+            try:
+                parse_invoice_intent(task.task)
+            except InvoiceContractError as exc:
+                return {
+                    "task_id": task.task_id,
+                    "decision": decision,
+                    "status": "BLOCK",
+                    "reason": f"invalid invoice service intent: {exc}",
+                }
+            expected_task_hash = hashlib.sha256(task.task.encode("utf-8")).hexdigest()
+            if (
+                execution_context.get("request_hash") != expected_task_hash
+                or execution_context.get("task_hash") != expected_task_hash
+            ):
+                return {
+                    "task_id": task.task_id,
+                    "decision": decision,
+                    "status": "BLOCK",
+                    "reason": "invoice service task hash does not match the paid-order context",
+                }
+            from .business_runtime import run_invoice_verify
+            runtime = run_invoice_verify(
+                task.tenant_id, requester_id, task.task, execution_context
+            )
+            return {
+                "task_id": task.task_id,
+                "decision": decision,
+                "status": runtime.get("status", "UNKNOWN"),
+                "runtime": runtime,
             }
         # The planner decision is the authorization source; pass its immutable
         # allowlist to the runtime so enforcement happens at each capability dispatch.

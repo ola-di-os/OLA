@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 from .database import SessionLocal, begin_write_transaction, lock_tenant_evidence_chain, lock_tenant_human_gate_memberships
 from .hashchain import canonical_json
+from .invoice_contract import InvoiceContractError, maybe_parse_invoice_intent
 from .evidence_writer import append_evidence_v4_locked
 from .igor_evidence_verifier import trusted_record, verify_chain
 from .models import ApiKey, CheckoutExecutionJob, CheckoutOrder, CheckoutOrderControl, EvidenceRecord
@@ -181,6 +182,13 @@ def _execution_context(db, job: CheckoutExecutionJob):
         raise PaidOrderExecutionRejected(409, "checkout or payment evidence does not match the approved order")
     if hashlib.sha256(job.task.encode("utf-8")).hexdigest() != order.request_hash:
         raise PaidOrderExecutionRejected(409, "execution task does not match the paid order scope")
+    # Reject malformed or unsupported declared service contracts before
+    # verifying or consuming the one-use approval nonce. Generic paid tasks
+    # continue through the existing safe_expression path.
+    try:
+        maybe_parse_invoice_intent(job.task)
+    except InvoiceContractError as exc:
+        raise PaidOrderExecutionRejected(409, f"paid service intent rejected: {exc}") from None
     try:
         signed_payload, envelope_digest = verify_paid_order_signed_approval(
             db,
@@ -411,14 +419,23 @@ def execute_paid_order_job(job_id: str, *, runner=None, now: int | None = None,
         requester_id = control.requester_id
         task = job.task
         order_id = job.order_id
+        request_hash = order.request_hash
+        invoice_intent = maybe_parse_invoice_intent(task)
 
     _revalidate_revolut_before_runner(
         tenant_id=tenant_id, order_id=order_id, job_id=job_id, claim_token=claim_token,
     )
-    execution_context = {"order_id": order_id, "execution_job_id": job_id}
+    execution_context = {
+        "order_id": order_id,
+        "execution_job_id": job_id,
+        "request_hash": request_hash,
+        "requester_id": requester_id,
+        "task_hash": hashlib.sha256(task.encode("utf-8")).hexdigest(),
+    }
     try:
+        requested_tools = ["invoice.verify"] if invoice_intent is not None else ["safe_expression"]
         result = execute(
-            tenant_id, requester_id, task, ["safe_expression"],
+            tenant_id, requester_id, task, requested_tools,
             execution_context=execution_context,
         )
         if not isinstance(result, dict):
@@ -494,16 +511,29 @@ def execute_paid_order_job(job_id: str, *, runner=None, now: int | None = None,
         job.run_id = public_result.get("run_id")
         job.result_json = json.dumps(public_result, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         job.error_code = error_code
-        evidence_type = "revenue.execution_completed" if result is not None else "revenue.execution_failed"
-        _append_locked(db, job.tenant_id, evidence_type, {
+        evidence_type = (
+            "revenue.execution_completed"
+            if result is not None and final_status == "EXECUTED_REVIEW_REQUIRED"
+            else "revenue.execution_blocked"
+            if result is not None
+            else "revenue.execution_failed"
+        )
+        completion_payload = {
             "order_id": order_id, "execution_job_id": job_id,
             "approval_record_hash": job.approval_record_hash,
             "started_evidence_id": start_evidence["id"],
             "run_id": public_result.get("run_id"),
+            "request_hash": request_hash,
             "status": final_status,
             "decision_report_sha256": public_result.get("decision_report_sha256"),
             "error_code": error_code,
-        })
+        }
+        if invoice_intent is not None:
+            completion_payload.update({
+                "service_id": "invoice.verify",
+                "service_version": "1.0.0",
+            })
+        _append_locked(db, job.tenant_id, evidence_type, completion_payload)
         order = db.get(CheckoutOrder, job.order_id)
         if order is not None:
             payment_refund_status = (

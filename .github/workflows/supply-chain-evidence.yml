@@ -104,12 +104,36 @@ jobs:
             echo "::error::Supply-chain scanned $checked_out instead of $EXPECTED_SOURCE_SHA"
             exit 1
           fi
+      - name: Install pinned Gitleaks CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --silent --show-error --retry 3 \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
+            --output /tmp/gitleaks.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/gitleaks.tar.gz" | sha256sum --check -
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          /tmp/gitleaks --version
+
       - name: Secret scan
-        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          GITLEAKS_ENABLE_COMMENTS: "false"
-          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "true"
+        shell: bash
+        run: |
+          set -euo pipefail
+          /tmp/gitleaks git \
+            --log-opts="--all" \
+            --redact \
+            --report-format json \
+            --report-path gitleaks-report.json \
+            --exit-code 1 \
+            .
+
+      - name: Upload Gitleaks report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: gitleaks-report-${{ github.event.pull_request.head.sha || github.sha }}
+          path: gitleaks-report.json
+          if-no-files-found: warn
 
   security-image:
     runs-on: ubuntu-latest
