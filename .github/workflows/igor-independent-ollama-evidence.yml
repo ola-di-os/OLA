@@ -18,8 +18,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      id-token: write
-      attestations: write
     env:
       SOURCE_COMMIT: ${{ inputs.source_commit }}
       NINA_RUN_ID: ${{ github.run_id }}
@@ -45,7 +43,7 @@ jobs:
           [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
 
       - name: Download NINA Ollama evidence
-        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ inputs.nina_artifact_name }}
           path: nina-evidence
@@ -205,6 +203,7 @@ jobs:
             "hash_chain":"VERIFIED",
             "tamper":"BLOCK",
             "replay":"VERIFIED",
+            "attestation":"DEFERRED_TO_TRUSTED_MAIN_AUTOFLOW",
             "human_gate":"PENDING"
           }
           (root/"verification"/"igor-result.json").write_text(json.dumps(result,sort_keys=True)+"\n")
@@ -219,6 +218,7 @@ jobs:
             "model":os.environ["OLLAMA_MODEL"],
             "igor":"VERIFIED",
             "tamper":"BLOCK",
+            "attestation":"DEFERRED_TO_TRUSTED_MAIN_AUTOFLOW",
             "human_gate":"PENDING"
           }
           (root/"MANIFEST.json").write_text(json.dumps(manifest,sort_keys=True,indent=2)+"\n")
@@ -226,19 +226,6 @@ jobs:
           find evidence-bundle -type f ! -path '*/integrity/bundle-files.sha256' -print0 | sort -z | xargs -0 sha256sum > evidence-bundle/integrity/bundle-files.sha256
           tar -czf igor-ollama-evidence-bundle.tar.gz evidence-bundle
           sha256sum igor-ollama-evidence-bundle.tar.gz | tee igor-ollama-evidence-bundle.sha256
-
-      - name: Generate IGOR evidence attestation
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: igor-ollama-evidence-bundle.tar.gz
-
-      - name: Verify IGOR evidence attestation
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          gh attestation verify igor-ollama-evidence-bundle.tar.gz -R "$GITHUB_REPOSITORY"
-          echo "IGOR_EVIDENCE_ATTESTED=VERIFIED"
 
       - name: Human Gate hold
         run: |

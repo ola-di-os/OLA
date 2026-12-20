@@ -41,7 +41,7 @@ def _validate_ollama_base_url(base_url):
     try:
         parsed = urlsplit(base_url)
         host = (parsed.hostname or "").rstrip(".").lower()
-        parsed.port
+        port = parsed.port
     except ValueError:
         raise RuntimeError("OLLAMA_BASE_URL is not an approved Ollama endpoint") from None
     if (not host or parsed.username or parsed.password or parsed.query or parsed.fragment
@@ -58,8 +58,11 @@ def _validate_ollama_base_url(base_url):
     }
     if parsed.scheme == "http" and not is_loopback:
         raise RuntimeError("OLLAMA_BASE_URL requires loopback HTTP or an allowlisted HTTPS host")
-    if parsed.scheme == "https" and not is_loopback and host not in allowed_hosts:
-        raise RuntimeError("OLLAMA_BASE_URL requires loopback HTTP or an allowlisted HTTPS host")
+    if parsed.scheme == "https" and not is_loopback:
+        if host not in allowed_hosts:
+            raise RuntimeError("OLLAMA_BASE_URL requires loopback HTTP or an allowlisted HTTPS host")
+        if port not in (None, 443):
+            raise RuntimeError("remote OLLAMA_BASE_URL must use HTTPS port 443")
     return base_url
 
 
@@ -67,6 +70,70 @@ MAX_AGENT_TASK_CHARS = 4096
 MAX_EXPRESSION_NODES = 128
 MAX_EXPRESSION_DEPTH = 24
 MAX_LITERAL_ABS = 10**12
+
+_INVOICE_EXTRACTION_JSON_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "invoice_number": {"type": "string"},
+        "supplier_name": {"type": "string"},
+        "invoice_date": {"type": ["string", "null"]},
+        "currency": {"type": "string"},
+        "net_amount": {"type": "string"},
+        "vat_rate_percent": {"type": "string"},
+        "vat_amount": {"type": "string"},
+        "gross_amount": {"type": "string"},
+        "line_items": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "description": {"type": "string"},
+                    "net_amount": {"type": "string"},
+                    "vat_amount": {"type": "string"},
+                    "gross_amount": {"type": "string"},
+                },
+                "required": ["description", "net_amount", "vat_amount", "gross_amount"],
+                "additionalProperties": False,
+            },
+        },
+        "unresolved_items": {"type": "array", "items": {"type": "string"}},
+        "source_refs": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "field": {"type": "string"},
+                    "page": {"type": "integer", "minimum": 1},
+                    "quote": {"type": "string"},
+                },
+                "required": ["field", "page", "quote"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": [
+        "invoice_number", "supplier_name", "invoice_date", "currency",
+        "net_amount", "vat_rate_percent", "vat_amount", "gross_amount",
+        "line_items", "unresolved_items", "source_refs",
+    ],
+    "additionalProperties": False,
+}
+
+
+def _llm_timeout(provider, *, invoice_task=False):
+    default = 180 if provider == "ollama" and invoice_task else 15
+    raw = os.getenv("OLA_LLM_TIMEOUT", str(default))
+    try:
+        configured = float(raw)
+    except (TypeError, ValueError):
+        raise ValueError("OLA_LLM_TIMEOUT must be a positive number of seconds") from None
+    if not 1 <= configured <= 900:
+        raise ValueError("OLA_LLM_TIMEOUT must be between 1 and 900 seconds")
+    if provider == "openai":
+        return min(15.0, configured)
+    if provider == "ollama" and invoice_task:
+        return max(30.0, configured)
+    return min(15.0, configured)
 
 
 def _safe_expression(task):
@@ -149,7 +216,11 @@ def _invoke_llm(agent, task, context):
         return None
     if mode != "required":
         raise RuntimeError("OLA_LLM_MODE must be deterministic or required")
-    prompt = canonical_json({"agent": agent, "task": task, "context": context})
+    invoice_task = agent == "codeact" and context.get("service_id") == "invoice.verify"
+    prompt_payload = {"agent": agent, "task": task, "context": context}
+    if provider == "ollama" and invoice_task:
+        prompt_payload["structured_output_schema"] = _INVOICE_EXTRACTION_JSON_SCHEMA
+    prompt = canonical_json(prompt_payload)
     system_message = (
         "You are one agent in OLA di-OS. Return concise JSON-compatible reasoning output. "
         "Do not claim tools or evidence you did not actually use."
@@ -166,10 +237,20 @@ def _invoke_llm(agent, task, context):
         if not model:
             raise RuntimeError("OLA_LLM_MODEL must be explicitly configured when LLM mode is required")
         base_url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-        parsed_url = urlsplit(base_url)
-        allowed_hosts = {host.strip().lower() for host in os.getenv("OLA_LLM_ALLOWED_HOSTS", "api.openai.com").split(",") if host.strip()}
-        if (parsed_url.scheme != "https" or not parsed_url.hostname
-                or parsed_url.hostname.lower() not in allowed_hosts
+        try:
+            parsed_url = urlsplit(base_url)
+            openai_host = (parsed_url.hostname or "").lower().rstrip(".")
+            openai_port = parsed_url.port
+        except ValueError:
+            raise RuntimeError("OPENAI_BASE_URL is not an approved HTTPS LLM endpoint") from None
+        allowed_hosts = {
+            host.strip().lower().rstrip(".")
+            for host in os.getenv("OLA_LLM_ALLOWED_HOSTS", "api.openai.com").split(",")
+            if host.strip()
+        }
+        if (parsed_url.scheme != "https" or not openai_host
+                or openai_host not in allowed_hosts
+                or openai_port not in (None, 443)
                 or parsed_url.username or parsed_url.password or parsed_url.query or parsed_url.fragment):
             raise RuntimeError("OPENAI_BASE_URL is not an approved HTTPS LLM endpoint")
         endpoint = base_url + "/responses"
@@ -184,7 +265,9 @@ def _invoke_llm(agent, task, context):
             endpoint,
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
             json=payload,
-            timeout=min(15.0, max(1.0, float(os.getenv("OLA_LLM_TIMEOUT", "15")))),
+            timeout=_llm_timeout(provider, invoice_task=invoice_task),
+            follow_redirects=False,
+            trust_env=False,
         )
         response.raise_for_status()
         body = response.json()
@@ -205,6 +288,7 @@ def _invoke_llm(agent, task, context):
             "prompt_digest": _digest(prompt),
             "output": output,
             "response_id": body.get("id"),
+            "response_id_kind": "provider_response_id",
         }
 
     if provider == "ollama":
@@ -212,11 +296,29 @@ def _invoke_llm(agent, task, context):
         base_url = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").strip().rstrip("/")
         base_url = _validate_ollama_base_url(base_url)
         options = {"temperature": 0}
-        token_budget = os.getenv("OLA_OLLAMA_NUM_PREDICT")
-        if token_budget is not None:
-            if not token_budget.isascii() or not token_budget.isdecimal() or not 1 <= int(token_budget) <= 512:
-                raise ValueError("OLA_OLLAMA_NUM_PREDICT must be an integer from 1 to 512")
+        if invoice_task:
+            context_size = os.getenv("OLA_OLLAMA_NUM_CTX", "4096")
+            if (
+                not context_size.isascii()
+                or not context_size.isdecimal()
+                or not 2048 <= int(context_size) <= 32768
+            ):
+                raise ValueError("OLA_OLLAMA_NUM_CTX must be an integer from 2048 to 32768")
+            token_budget = os.getenv("OLA_OLLAMA_NUM_PREDICT", "1024")
+            if (
+                not token_budget.isascii()
+                or not token_budget.isdecimal()
+                or not 128 <= int(token_budget) <= 2048
+            ):
+                raise ValueError("OLA_OLLAMA_NUM_PREDICT must be an integer from 128 to 2048 for invoice.verify")
+            options["num_ctx"] = int(context_size)
             options["num_predict"] = int(token_budget)
+        else:
+            token_budget = os.getenv("OLA_OLLAMA_NUM_PREDICT")
+            if token_budget is not None:
+                if not token_budget.isascii() or not token_budget.isdecimal() or not 1 <= int(token_budget) <= 512:
+                    raise ValueError("OLA_OLLAMA_NUM_PREDICT must be an integer from 1 to 512")
+                options["num_predict"] = int(token_budget)
         payload = {
             "model": model,
             "messages": [
@@ -265,25 +367,45 @@ def _invoke_llm(agent, task, context):
                 nodes_schema["maxItems"] = 4
                 nodes_schema["items"]["properties"]["needs"]["maxItems"] = 0
             options["num_predict"] = max(options.get("num_predict", 0), 256)
+        elif invoice_task:
+            payload["format"] = _INVOICE_EXTRACTION_JSON_SCHEMA
         response = httpx.post(
             f"{base_url}/api/chat",
             headers={"Content-Type": "application/json"},
             json=payload,
-            timeout=min(15.0, max(1.0, float(os.getenv("OLA_LLM_TIMEOUT", "15")))),
+            timeout=_llm_timeout(provider, invoice_task=invoice_task),
+            follow_redirects=False,
+            trust_env=False,
         )
         response.raise_for_status()
         body = response.json()
-        output = body.get("message", {}).get("content")
-        if not output:
+        if not isinstance(body, dict):
+            raise RuntimeError("Ollama response is not a JSON object")
+        message = body.get("message")
+        output = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(output, str) or not output.strip():
             raise RuntimeError("Ollama response contained no message content")
-        response_id = body.get("id") or f"ollama:{_digest(canonical_json(body))}"
+        created_at = body.get("created_at")
+        if not isinstance(created_at, str) or not created_at.strip():
+            raise RuntimeError("Ollama response omitted created_at; response fingerprint cannot be derived")
+        response_fingerprint = _digest(canonical_json({
+            "provider": "ollama",
+            "model": model,
+            "created_at": created_at,
+            "output": output,
+        }))
         return {
             "provider": "ollama",
             "model": model,
             "invocation_type": "real_llm",
             "prompt_digest": _digest(prompt),
             "output": output,
-            "response_id": response_id,
+            "response_id": "ollama:derived:" + response_fingerprint,
+            "response_id_kind": "derived_response_fingerprint",
+            "created_at": created_at,
+            "total_duration_ns": body.get("total_duration"),
+            "prompt_eval_count": body.get("prompt_eval_count"),
+            "eval_count": body.get("eval_count"),
         }
 
     if mode == "required":
@@ -301,25 +423,43 @@ def _invoke_local_deterministic_model(agent, task, context):
     }
 
 
-def _execute_agent(agent, tenant_id, task, previous_output, execution):
+def _execute_agent(agent, tenant_id, task, previous_output, execution, allowed_tools=None):
     context = {
         "task": task,
         "previous_output": previous_output,
         "upstream_agents": [item["agent"] for item in execution],
     }
-    model = _invoke_llm(agent, task, context) or _invoke_local_deterministic_model(agent, task, context)
+    # None preserves the explicitly legacy direct-runtime contract. NINA always
+    # supplies a validated immutable allowlist, including an empty tuple.
+    authorized = None if allowed_tools is None else frozenset(allowed_tools)
+    model = (
+        _invoke_llm(agent, task, context)
+        if authorized is None or "llm_agent" in authorized
+        else None
+    ) or _invoke_local_deterministic_model(agent, task, context)
     if agent == "codeact":
-        tool_output = _safe_expression(task)
-        result = {"capability": "executed_safe_expression", "tool": "safe_expression", "tool_output": tool_output, "result": f"safe execution returned {tool_output}"}
+        if authorized is None or "safe_expression" in authorized:
+            tool_output = _safe_expression(task)
+            result = {"capability": "executed_safe_expression", "tool": "safe_expression", "tool_output": tool_output, "result": f"safe execution returned {tool_output}"}
+        else:
+            result = {"capability": "not_invoked", "tool": "safe_expression", "tool_output": "NOT_REQUESTED", "result": "capability not authorized for this task"}
     elif agent == "react":
         data = _run_react(task, previous_output)
         result = {"capability": "reason_act_observe", "tool": "react_loop", "tool_output": json.dumps(data, sort_keys=True), "result": data["result"]}
     elif agent == "agentic_rag":
-        data = _run_rag(tenant_id, task)
-        result = {"capability": "retrieved_prior_evidence", "tool": "evidence_retriever", "tool_output": json.dumps(data, sort_keys=True), "result": data["result"]}
+        # Evidence retrieval is not part of NINA's registered public tool set.
+        # It is therefore disabled on an allowlist-bound NINA invocation.
+        if authorized is None:
+            data = _run_rag(tenant_id, task)
+            result = {"capability": "retrieved_prior_evidence", "tool": "evidence_retriever", "tool_output": json.dumps(data, sort_keys=True), "result": data["result"]}
+        else:
+            result = {"capability": "not_invoked", "tool": "evidence_retriever", "tool_output": "NOT_REQUESTED", "result": "capability is not registered for NINA dispatch"}
     elif agent == "mcp_tool_use":
-        value = _mcp_tool_call("sha256", {"value": previous_output.get("tool_output", task)})
-        result = {"capability": "invoked_tool", "tool": "local_mcp_tool_registry.sha256", "tool_output": value, "result": "invoked a registered tool through the tool-use boundary"}
+        if authorized is None or "local_mcp_tool_registry.sha256" in authorized:
+            value = _mcp_tool_call("sha256", {"value": previous_output.get("tool_output", task)})
+            result = {"capability": "invoked_tool", "tool": "local_mcp_tool_registry.sha256", "tool_output": value, "result": "invoked a registered tool through the tool-use boundary"}
+        else:
+            result = {"capability": "not_invoked", "tool": "local_mcp_tool_registry.sha256", "tool_output": "NOT_REQUESTED", "result": "capability not authorized for this task"}
     elif agent == "self_reflection":
         observed = json.dumps(previous_output, sort_keys=True)
         passed = bool(previous_output.get("tool_output")) and "error" not in observed.lower()
@@ -364,8 +504,10 @@ def _runtime_source_commit():
     return commit
 
 
-def _append_agent_evidence(tenant_id, run_id, agent, task, previous_output, execution):
+def _append_agent_evidence(tenant_id, run_id, agent, task, previous_output, execution, allowed_tools=None):
     agent_instance_id = str(uuid.uuid4())
+    authorized_capabilities = None if allowed_tools is None else sorted(allowed_tools)
+    authorization_mode = "LEGACY_UNSCOPED" if allowed_tools is None else "NINA_ALLOWLIST"
     context = {
         "run_id": run_id,
         "agent": agent,
@@ -373,6 +515,8 @@ def _append_agent_evidence(tenant_id, run_id, agent, task, previous_output, exec
         "task_digest": _digest(task),
         "previous_output_digest": _digest(canonical_json(previous_output)),
         "upstream_agents": [item["agent"] for item in execution],
+        "authorization_mode": authorization_mode,
+        "authorized_capabilities": authorized_capabilities,
     }
     output = {
         "agent": agent,
@@ -382,7 +526,9 @@ def _append_agent_evidence(tenant_id, run_id, agent, task, previous_output, exec
         "context_digest": _digest(canonical_json(context)),
         "task_digest": _digest(task),
         "input_digest": _digest(canonical_json(previous_output)),
-        **_execute_agent(agent, tenant_id, task, previous_output, execution),
+        "authorization_mode": authorization_mode,
+        "authorized_capabilities": authorized_capabilities,
+        **_execute_agent(agent, tenant_id, task, previous_output, execution, allowed_tools),
         "status": "RECORDED",
         "llm_required": os.getenv("OLA_LLM_MODE", "deterministic") == "required",
     }
@@ -471,11 +617,23 @@ def finalize_agent_run(tenant_id, run_id):
     return verify_agent_run(tenant_id, run_id)
 
 
-def run_agent_task(tenant_id, task):
+def run_agent_task(tenant_id, task, *, allowed_tools=None):
     if not isinstance(task, str) or not task.strip() or len(task) > MAX_AGENT_TASK_CHARS:
         return {"run_id": None, "task": None, "final_result": None, "status": "BLOCK",
                 "reason": "task must be a non-empty string no longer than 4096 characters",
                 "agents": AGENT_ROLES, "evidence_count": 0, "evidence_ids": [], "execution": []}
+    if allowed_tools is not None:
+        if (not isinstance(allowed_tools, (list, tuple))
+                or not allowed_tools
+                or any(not isinstance(tool, str) or not tool for tool in allowed_tools)
+                or len(set(allowed_tools)) != len(allowed_tools)
+                or not set(allowed_tools).issubset({
+                    "safe_expression", "local_mcp_tool_registry.sha256", "llm_agent"
+                })):
+            return {"run_id": None, "task": None, "final_result": None, "status": "BLOCK",
+                    "reason": "invalid or unregistered NINA capability allowlist",
+                    "agents": AGENT_ROLES, "evidence_count": 0, "evidence_ids": [], "execution": []}
+        allowed_tools = tuple(allowed_tools)
     source_commit = _runtime_source_commit()
     if source_commit is None:
         return {
@@ -495,11 +653,13 @@ def run_agent_task(tenant_id, task):
     previous_output = {"task_digest": _digest(task)}
     append_evidence_atomic(tenant_id, "execution.run.start", {
         "run_id": run_id, "task_digest": _digest(task), "source_commit": source_commit,
+        "authorization_mode": "LEGACY_UNSCOPED" if allowed_tools is None else "NINA_ALLOWLIST",
+        "authorized_capabilities": None if allowed_tools is None else sorted(allowed_tools),
     })
     try:
         for agent in AGENT_ROLES:
             evidence_id, output = _append_agent_evidence(
-                tenant_id, run_id, agent, task, previous_output, execution
+                tenant_id, run_id, agent, task, previous_output, execution, allowed_tools
             )
             evidence_ids.append(evidence_id)
             execution.append(output)
@@ -633,6 +793,8 @@ def verify_agent_run(tenant_id, run_id):
                   if row.record_type == "execution.run.start"]
     end_rows = [(row, payload) for row, payload in selected
                 if row.record_type == "execution.run.end"]
+    error_rows = [(row, payload) for row, payload in selected
+                  if row.record_type == "execution.run.error"]
     run_rows = [row for row, _ in selected if row.record_type.startswith("agent.")]
 
     if len(start_rows) != 1 or len(end_rows) != 1:
@@ -641,8 +803,19 @@ def verify_agent_run(tenant_id, run_id):
             "reason": "complete run lifecycle evidence is required",
             "evidence_count": len(run_rows),
         }
-    start_row, _ = start_rows[0]
+    start_row, start_payload = start_rows[0]
     end_row, end_payload = end_rows[0]
+    if error_rows:
+        return {"status": "BLOCK", "reason": "run contains a durable execution error record",
+                "evidence_count": len(run_rows)}
+    if start_payload.get("source_commit") != expected_commit:
+        return {"status": "BLOCK", "reason": "run-start source commit provenance mismatch",
+                "evidence_count": len(run_rows)}
+    start_task_digest = start_payload.get("task_digest")
+    if (not isinstance(start_task_digest, str) or len(start_task_digest) != 64
+            or any(char not in "0123456789abcdef" for char in start_task_digest)):
+        return {"status": "BLOCK", "reason": "run-start task digest is invalid",
+                "evidence_count": len(run_rows)}
     if end_payload.get("status") != "COMPLETED":
         return {"status": "BLOCK", "reason": "run terminal record is not COMPLETED",
                 "evidence_count": len(run_rows)}
@@ -651,6 +824,9 @@ def verify_agent_run(tenant_id, run_id):
                 "evidence_count": len(run_rows)}
     if not (start_row.seq < end_row.seq):
         return {"status": "BLOCK", "reason": "run lifecycle order is invalid",
+                "evidence_count": len(run_rows)}
+    if any(row.seq <= start_row.seq for row in run_rows):
+        return {"status": "BLOCK", "reason": "agent evidence appears before run start",
                 "evidence_count": len(run_rows)}
     if any(row.seq >= end_row.seq for row in run_rows):
         return {"status": "BLOCK", "reason": "agent evidence appears after terminal record",
@@ -684,11 +860,64 @@ def verify_agent_run(tenant_id, run_id):
                 return {"status": "BLOCK",
                         "reason": f"invalid {digest_key} for {payload.get('agent')}",
                         "evidence_count": len(run_rows)}
+        if payload.get("task_digest") != start_task_digest:
+            return {"status": "BLOCK", "reason": "agent task digest does not match run start",
+                    "evidence_count": len(run_rows)}
         if payload.get("commit") != expected_commit:
             return {"status": "BLOCK", "reason": "runtime commit provenance mismatch",
                     "evidence_count": len(run_rows)}
         if payload["status"] != "RECORDED":
             return {"status": "BLOCK", "reason": "agent evidence was not producer-recorded",
+                    "evidence_count": len(run_rows)}
+        authorization_mode = start_payload.get("authorization_mode", "LEGACY_UNSCOPED")
+        if authorization_mode == "NINA_ALLOWLIST":
+            authorized = start_payload.get("authorized_capabilities")
+            if (not isinstance(authorized, list) or not authorized
+                    or any(not isinstance(tool, str) for tool in authorized)
+                    or len(set(authorized)) != len(authorized)
+                    or not set(authorized).issubset({
+                        "safe_expression", "local_mcp_tool_registry.sha256", "llm_agent"
+                    })
+                    or payload.get("authorization_mode") != authorization_mode
+                    or payload.get("authorized_capabilities") != authorized):
+                return {"status": "BLOCK", "reason": "NINA authorization evidence is missing or inconsistent",
+                        "evidence_count": len(run_rows)}
+            agent_name = payload.get("agent")
+            if (agent_name == "codeact" and payload.get("capability") == "executed_safe_expression"
+                    and "safe_expression" not in authorized):
+                return {"status": "BLOCK", "reason": "unauthorized safe_expression dispatch recorded",
+                        "evidence_count": len(run_rows)}
+            if (agent_name == "mcp_tool_use" and payload.get("capability") == "invoked_tool"
+                    and "local_mcp_tool_registry.sha256" not in authorized):
+                return {"status": "BLOCK", "reason": "unauthorized MCP dispatch recorded",
+                        "evidence_count": len(run_rows)}
+            if (agent_name == "agentic_rag" and payload.get("capability") == "retrieved_prior_evidence"):
+                return {"status": "BLOCK", "reason": "unregistered evidence retrieval in NINA run",
+                        "evidence_count": len(run_rows)}
+            if payload.get("invocation_type") == "real_llm" and "llm_agent" not in authorized:
+                return {"status": "BLOCK", "reason": "unauthorized LLM invocation recorded",
+                        "evidence_count": len(run_rows)}
+            if ("llm_agent" in authorized
+                    and (payload.get("invocation_type") != "real_llm"
+                         or not isinstance(payload.get("response_id"), str)
+                         or not payload["response_id"])):
+                return {"status": "BLOCK",
+                        "reason": "authorized LLM capability did not produce a real response for every agent",
+                        "evidence_count": len(run_rows)}
+            expected_nina_capabilities = {
+                "codeact": "executed_safe_expression" if "safe_expression" in authorized else "not_invoked",
+                "react": "reason_act_observe",
+                "agentic_rag": "not_invoked",
+                "mcp_tool_use": "invoked_tool" if "local_mcp_tool_registry.sha256" in authorized else "not_invoked",
+                "self_reflection": "checked_previous_output",
+                "multi_agent": "aggregated_agent_outputs",
+            }
+            if payload.get("capability") != expected_nina_capabilities.get(agent_name):
+                return {"status": "BLOCK",
+                        "reason": f"unexpected NINA capability label for {agent_name}",
+                        "evidence_count": len(run_rows)}
+        elif authorization_mode != "LEGACY_UNSCOPED":
+            return {"status": "BLOCK", "reason": "unknown authorization mode in run evidence",
                     "evidence_count": len(run_rows)}
         if (payload.get("model_output_role") != "advisory_only"
                 or payload.get("action_result_source") != "registered_capability"):
@@ -707,22 +936,23 @@ def verify_agent_run(tenant_id, run_id):
                 "evidence_count": len(run_rows)}
 
     chain = [{
-        "tenant_id": row.tenant_id, "seq": row.seq, "prev_hash": row.prev_hash,
+        "id": row.id, "tenant_id": row.tenant_id, "seq": row.seq, "prev_hash": row.prev_hash,
         "record_hash": row.record_hash, "record_type": row.record_type,
         "payload_json": row.payload_json,
     } for row in rows]
     chain_ok, reason = verify_chain(chain)
+    trusted_run_rows = [start_row, *run_rows, end_row]
     if chain_ok and not all(
         trusted_record({"record_type": row.record_type, "payload_json": row.payload_json})
-        for row in run_rows
+        for row in trusted_run_rows
     ):
-        return {"status": "BLOCK", "reason": "legacy or untrusted agent evidence",
+        return {"status": "BLOCK", "reason": "legacy or untrusted run lifecycle/agent evidence",
                 "evidence_count": len(run_rows)}
     if not chain_ok:
         return {"status": "BLOCK", "reason": reason, "evidence_count": len(run_rows)}
     return {
         "status": "VERIFIED",
-        "reason": "closed run lifecycle, source binding, recorded agent structure, unique instance labels and tenant evidence hash-chain integrity passed; process isolation and capability semantics were not verified",
+        "reason": "closed lifecycle, source/task binding, NINA capability authorization and dispatch labels, invocation provenance, unique agent identity, trusted signatures and tenant hash-chain integrity passed; process isolation was not established",
         "commit": expected_commit,
         "evidence_count": len(run_rows),
         "execution_boundary": "in_process",

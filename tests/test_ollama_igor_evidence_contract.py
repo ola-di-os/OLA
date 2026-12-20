@@ -1,4 +1,4 @@
-"""Contract tests for independently attesting real Ollama evidence."""
+"""Contract tests for independently verifying and bundling real Ollama evidence."""
 from pathlib import Path
 import unittest
 
@@ -12,6 +12,26 @@ class OllamaIndependentEvidenceContractTest(unittest.TestCase):
         self.assertIn("evidence_records", workflow)
         self.assertIn("nina-igor-ollama-full-flow-", workflow)
         self.assertIn("igor-independent-ollama-evidence.yml", workflow)
+        # This fixture asserts six actual Ollama responses, so it must grant
+        # llm_agent explicitly rather than testing the safe-expression-only path.
+        self.assertIn('"requested_tools":["safe_expression","llm_agent"]', workflow)
+
+    def test_real_openai_workflows_use_explicit_nina_llm_capability(self):
+        for workflow_name in (
+            "e2e.yml",
+            "nina-real-runtime-provenance.yml",
+            "ola-product-gate.yml",
+        ):
+            workflow = (ROOT / ".github/workflows" / workflow_name).read_text(encoding="utf-8")
+            with self.subTest(workflow=workflow_name):
+                self.assertIn("/nina-run", workflow)
+                self.assertIn('"requested_tools":["safe_expression","llm_agent"]', workflow)
+
+    def test_public_agent_run_is_kept_out_of_real_llm_test_path(self):
+        workflow = (ROOT / ".github/workflows/ola-product-gate.yml").read_text(encoding="utf-8")
+        self.assertIn("Assert public agent endpoint remains LLM-restricted", workflow)
+        self.assertIn('item["invocation_type"]=="local_deterministic_model"', workflow)
+
 
     def test_independent_gate_recomputes_real_ollama_evidence(self):
         workflow = (ROOT / ".github/workflows/igor-independent-ollama-evidence.yml").read_text(encoding="utf-8")
@@ -24,11 +44,19 @@ class OllamaIndependentEvidenceContractTest(unittest.TestCase):
             "--db-path",
             "nina-ollama-evidence.sqlite3",
             "TAMPER_MUTATION=BLOCK",
-            "ATTESTED",
+            "DEFERRED_TO_TRUSTED_MAIN_AUTOFLOW",
             "HUMAN_GATE=PENDING",
         ):
             with self.subTest(required=required):
                 self.assertIn(required, workflow)
+
+    def test_fork_pr_verifier_does_not_request_release_attestation_permissions(self):
+        workflow = (ROOT / ".github/workflows/igor-independent-ollama-evidence.yml").read_text(encoding="utf-8")
+        self.assertNotIn("id-token: write", workflow)
+        self.assertNotIn("attestations: write", workflow)
+        self.assertNotIn("uses: actions/attest@", workflow)
+        self.assertNotIn("gh attestation verify", workflow)
+        self.assertIn("DEFERRED_TO_TRUSTED_MAIN_AUTOFLOW", workflow)
 
     def test_human_gate_is_never_auto_approved(self):
         workflow = (ROOT / ".github/workflows/igor-independent-ollama-evidence.yml").read_text(encoding="utf-8")

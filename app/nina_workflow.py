@@ -4,8 +4,8 @@ No implicit deterministic fallback: planning requires a real configured LLM.
 All executable capabilities are already allowlisted by NINA.
 """
 import json
-import os
 
+from .runtime_provenance import runtime_source_commit
 from .workflow_engine import WorkflowEngine, WorkflowPlanError, validate_plan
 
 
@@ -98,8 +98,26 @@ def run_nina_workflow(*, tenant_id, requester_id, goal, allowed_tools, append,
                       fetch_records=None, require_overlap=False, expected_provider=None):
     # The route checks NINA policy before calling this service. Defence in depth.
     supported = {"safe_expression", "local_mcp_tool_registry.sha256", "llm_agent"}
+    if (not isinstance(allowed_tools, (list, tuple))
+            or not allowed_tools
+            or any(not isinstance(tool, str) or not tool.strip() for tool in allowed_tools)):
+        raise WorkflowPlanError("invalid workflow capability allowlist")
+    if len(set(allowed_tools)) != len(allowed_tools):
+        raise WorkflowPlanError("duplicate workflow capability")
+    allowed_tools = tuple(allowed_tools)
     if not set(allowed_tools) <= supported:
         raise WorkflowPlanError("unregistered workflow tool")
+    # The public route uses the default model_plan, which always invokes an
+    # external LLM. Treat that planning call as an llm_agent capability and
+    # fail closed before any provider call unless explicitly authorized.
+    # A non-default planner is an injected internal/test implementation; it
+    # does not gain access to _invoke_llm unless that implementation chooses
+    # to call it itself.
+    if planner is model_plan and "llm_agent" not in allowed_tools:
+        raise WorkflowPlanError("llm_agent capability is required for external LLM planning")
+    source_commit = runtime_source_commit()
+    if not isinstance(source_commit, str) or not source_commit:
+        raise WorkflowPlanError("runtime source identity unavailable")
     nodes, provenance = planner(goal, tuple(allowed_tools))
     nodes = validate_plan({"nodes": [
         {"id": n.id, "tool": n.tool, "task": n.task, "needs": list(n.needs)}
@@ -108,7 +126,7 @@ def run_nina_workflow(*, tenant_id, requester_id, goal, allowed_tools, append,
 
     def record(event):
         payload = {**event, "requester_id": requester_id, "planner": provenance,
-                   "commit": os.getenv("OLA_RUNTIME_COMMIT", "UNKNOWN")}
+                   "commit": source_commit}
         saved = append(tenant_id, event["event"], payload)
         if not isinstance(saved, dict) or not saved.get("id"):
             raise RuntimeError("evidence write was not confirmed")
@@ -120,7 +138,7 @@ def run_nina_workflow(*, tenant_id, requester_id, goal, allowed_tools, append,
     if fetch_records is not None:
         igor = verify_dag_records(
             fetch_records(tenant_id), tenant_id=tenant_id, run_id=result["run_id"],
-            expected_commit=os.getenv("OLA_RUNTIME_COMMIT") or None,
+            expected_commit=source_commit,
             require_overlap=require_overlap, expected_provider=expected_provider,
         )
     final_status = result["status"] if igor["status"] in ("VERIFIED", "UNKNOWN") else "BLOCK"

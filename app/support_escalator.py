@@ -8,9 +8,9 @@ issue for a case that could not be reproduced.
 from hashlib import sha256
 from urllib.parse import urlsplit
 import json
-import os
 import re
 
+from .runtime_provenance import runtime_source_commit
 from .workflow_engine import WorkflowEngine, WorkflowPlanError, validate_plan
 
 
@@ -196,6 +196,9 @@ def run_support_escalation(*, tenant_id, requester_id, conversation_id,
         raise EscalationBlocked("Intercom/repro/code connectors required")
     if not all(callable(x) for x in (append, fetch_records)):
         raise EscalationBlocked("evidence connectors required")
+    commit = runtime_source_commit()
+    if not isinstance(commit, str) or not commit:
+        raise EscalationBlocked("runtime source identity unavailable")
     correlation = "ola-support-escalation-" + sha256(
         (tenant_id + "|" + conversation_id).encode()).hexdigest()[:24]
     nodes = validate_plan({"nodes": [
@@ -206,8 +209,6 @@ def run_support_escalation(*, tenant_id, requester_id, conversation_id,
     ]}, allowed_tools={"support.intercom.read", "support.repro.isolated", "support.code.search", "support.jira.draft"})
     meta = {"mode": "REVIEWED_ESCALATION_DAG_TEMPLATE", "conversation_id": conversation_id,
             "correlation_id": correlation}
-    commit = os.getenv("OLA_RUNTIME_COMMIT", "UNKNOWN")
-
     def execute(node, deps):
         if node.id == "intercom":
             return _conversation(intercom_reader(conversation_id), conversation_id)
@@ -231,7 +232,7 @@ def run_support_escalation(*, tenant_id, requester_id, conversation_id,
     from .igor_support_escalation import verify_escalation_records
     igor = verify_escalation_records(fetch_records(tenant_id), tenant_id=tenant_id,
         run_id=result["run_id"], conversation_id=conversation_id,
-        expected_commit=commit if commit != "UNKNOWN" else None)
+        expected_commit=commit)
     if igor["status"] != "VERIFIED":
         raise EscalationBlocked("IGOR rejected escalation: " + igor["reason"])
     draft = result["results"]["draft"]
