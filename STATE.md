@@ -77,3 +77,15 @@ Prześlij wyłącznie redacted summary: provider/model, endpoint/locality, calls
 - Timing obejmuje runtime+IGOR+report; wyklucza PDF upload i metadata lookup.
 - Nie zakładać synchronizacji Replit/GitHub; potwierdzić branch/SHA.
 - Remote/cloud wyprowadza tekst PDF poza laptop; potwierdzać endpoint/locality w raporcie.
+
+
+## Reconciliation update — 2026-12-20 (supersedes stale PR-state statements above)
+
+- Canonical repository is `ola-di-os/OLA`; `main` was observed at `f0a568b61b26836e66b138fb5b8ee61f5dd112b0`.
+- B5 PR #2 is **closed and merged**, not an open Draft. GitHub reports its base branch as `security/human-gate-postmerge-recovery-20261204`, head branch `feature/b5-paid-invoice-e2e-20261207`, head SHA `eb54c7c027b7507a655e90962ec773996aa6c96c`, and merge commit `f67dc014d0c2ab3ff5d82bf9181ece69bd73e226`.
+- The security branch was observed at that merge commit. Therefore B5 is not thereby integrated into `main`.
+- GitHub Actions queried for merge commit `f67dc014...` returned two completed successful workflows: OLA Windows Validation and Python package CI. This result is limited to those workflows and that exact merge SHA; it does not retroactively validate every workflow listed in the PR body or prove runtime/customer acceptance.
+- The PR description explicitly leaves open: real Model A invoice extraction quality, complete Stripe test-mode paid flow through existing Human Gate and independent report review, reviewer preview, tracked synthetic customer example, and physical Windows/Ollama validation.
+- The registry's `bootstrap_inventory_incomplete` remains `true`. Historical links to `krzysztofcieciwa07-ship-it/OLA` are retained as provenance/recovery references; canonical repository metadata has been corrected on the recovery branch.
+- This update records repository evidence only. No application code, database schema, Human Gate, signing, nonce, report release, Stripe behavior, migration, production payment, or deployment was changed.
+- Current recovery branch: `recovery/continuity-reconcile-20261220`. Its initial changes are continuity documentation only. Integration into `main` remains gated on complete branch/file reconciliation and exact-SHA validation.
