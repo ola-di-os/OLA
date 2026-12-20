@@ -528,6 +528,7 @@ def test_worker_blocks_signed_approval_when_evidence_tip_advances_before_dispatc
 
 
 def test_worker_preserves_generic_paid_task_safe_expression_dispatch(monkeypatch):
+    import hashlib
     from sqlalchemy import select
     from app.database import SessionLocal
     from app.models import CheckoutExecutionJob, CheckoutOrder, HumanGateApprovalNonce, EvidenceRecord
@@ -588,7 +589,7 @@ def test_worker_preserves_generic_paid_task_safe_expression_dispatch(monkeypatch
     assert nonce_rows[0].consumed_at is not None
     assert completion
     payload = json.loads(completion[-1].payload_json)
-    assert payload["request_hash"] == ctx["request_hash"]
+    assert payload["request_hash"] == hashlib.sha256(task.encode("utf-8")).hexdigest()
     assert "service_id" not in payload
 
 
