@@ -49,7 +49,9 @@ def evaluate_policy(*, nina_status: str, igor_status: str, evidence_count: int,
 def build_decision_report(*, task_id: str, run_id: str, task: str, nina: dict,
                           igor: dict, replay: dict | list, human_gate: dict,
                           evidence_ids: list[str], human_approved: bool,
-                          human_actor: str, human_reason: str) -> dict:
+                          human_actor: str, human_reason: str,
+                          business_result: dict | None = None,
+                          business_result_sha256: str | None = None) -> dict:
     if isinstance(replay, dict):
         replay_status = str(replay.get("status", "UNKNOWN"))
     elif isinstance(replay, list):
@@ -87,6 +89,23 @@ def build_decision_report(*, task_id: str, run_id: str, task: str, nina: dict,
             "reason": human_reason,
         },
     }
+    # Preserve the legacy report byte-for-byte when no business result is supplied.
+    # For invoice.verify, include the exact object checked by IGOR and validate its
+    # canonical SHA-256 before sealing the complete customer-facing report.
+    if business_result is None:
+        if business_result_sha256 is not None:
+            raise ValueError("business_result_sha256 cannot be supplied without business_result")
+    else:
+        if not isinstance(business_result, dict):
+            raise ValueError("business_result must be an object")
+        computed_result_digest = hashlib.sha256(
+            canonical_json(business_result).encode("utf-8")
+        ).hexdigest()
+        if business_result_sha256 != computed_result_digest:
+            raise ValueError("business_result digest does not match the report object")
+        body["business_result"] = business_result
+        body["business_result_sha256"] = business_result_sha256
+
     canonical = canonical_json(body)
     body["report_sha256"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     return body

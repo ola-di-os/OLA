@@ -81,5 +81,5 @@ def test_inline_dashboard_javascript_parses_with_node():
     parsed.feed(html)
     script = "\\n".join(parsed.scripts)
     result = subprocess.run([node, "--check", "-"], input=script,
-                            text=True, capture_output=True, check=False)
+                            text=True, encoding="utf-8", capture_output=True, check=False)
     assert result.returncode == 0, result.stderr
