@@ -589,6 +589,48 @@ def test_worker_preserves_generic_paid_task_safe_expression_dispatch(monkeypatch
     assert "service_id" not in payload
 
 
+def test_worker_rejects_unsupported_service_contract_before_nonce_consumption(monkeypatch):
+    from sqlalchemy import select
+    from app.database import SessionLocal
+    from app.models import CheckoutExecutionJob, CheckoutOrder, HumanGateApprovalNonce
+    from app.paid_order_execution import execute_paid_order_job, PaidOrderExecutionRejected
+    from test_paid_order_approval import _seed_paid_order, _approve_signed
+
+    unsupported_task = (
+        '{"contract":"ola.service-intent.v1","service_id":"other.service",'
+        '"service_version":"1.0.0","document":{},"model_profile":{}}'
+    )
+    ctx = _seed_paid_order(monkeypatch, task=unsupported_task)
+    assert _approve_signed(ctx, monkeypatch).status_code == 200
+    with SessionLocal() as db:
+        job = db.scalar(select(CheckoutExecutionJob).where(
+            CheckoutExecutionJob.order_id == ctx["order_id"]
+        ))
+        job_id = job.id
+
+    runner_calls = []
+
+    def forbidden_runner(*args, **kwargs):
+        runner_calls.append(True)
+        raise AssertionError("unsupported service contract reached the NINA runner")
+
+    with pytest.raises(PaidOrderExecutionRejected) as rejected:
+        execute_paid_order_job(job_id, runner=forbidden_runner)
+    assert rejected.value.code == 409
+    assert "unsupported paid service" in str(rejected.value)
+    assert runner_calls == []
+    with SessionLocal() as db:
+        job = db.get(CheckoutExecutionJob, job_id)
+        order = db.get(CheckoutOrder, ctx["order_id"])
+        nonce_rows = db.scalars(select(HumanGateApprovalNonce).where(
+            HumanGateApprovalNonce.tenant_id == ctx["tenant_id"]
+        )).all()
+    assert job.status == "BLOCKED"
+    assert job.attempt_count == 0
+    assert order.status == "BLOCKED"
+    assert nonce_rows == []
+
+
 
 def test_legacy_api_key_approval_cannot_execute_queued_job(monkeypatch):
     from app import paid_order_execution as execution_module
