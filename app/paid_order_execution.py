@@ -182,8 +182,9 @@ def _execution_context(db, job: CheckoutExecutionJob):
         raise PaidOrderExecutionRejected(409, "checkout or payment evidence does not match the approved order")
     if hashlib.sha256(job.task.encode("utf-8")).hexdigest() != order.request_hash:
         raise PaidOrderExecutionRejected(409, "execution task does not match the paid order scope")
-    # Reject every paid task outside the one implemented service before
-    # verifying or consuming the one-use approval nonce.
+    # Reject malformed or unsupported declared service contracts before
+    # verifying or consuming the one-use approval nonce. Generic paid tasks
+    # continue through the existing safe_expression path.
     try:
         maybe_parse_invoice_intent(job.task)
     except InvoiceContractError as exc:
