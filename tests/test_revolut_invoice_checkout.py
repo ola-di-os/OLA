@@ -18,7 +18,7 @@ def test_revolut_checkout_rejects_non_invoice_service_before_provider_setup(monk
 
     with pytest.raises(HTTPException) as exc:
         main.create_revolut_checkout_session(
-            {"task": "Run a generic workflow"},
+            {"task": '{"contract":"ola.service-intent.v1","service_id":"other.service","service_version":"1.0.0","document":{},"model_profile":{}}'},
             "tenant-api-key",
             "revolut-idempotency-key",
         )
