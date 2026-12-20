@@ -2,8 +2,8 @@
   "schema_version": 1,
   "project": "OLA-DI-OS",
   "bootstrap_inventory_incomplete": true,
-  "notes": "BOOTSTRAP PARTIAL INVENTORY: selected 2026-10-17 public GitHub PR/Issue/main-code evidence indexed; full history is NOT reconciled. Open PR != absent functionality, CI success != production approval, and missing task != unfinished task. Check exact commit/target/source before any implementation.",
-  "source_repository": "https://github.com/krzysztofcieciwa07-ship-it/OLA",
+  "notes": "BOOTSTRAP PARTIAL INVENTORY: selected 2026-10-17 public GitHub PR/Issue/main-code evidence indexed; full history is NOT reconciled. Open PR != absent functionality, CI success != production approval, and missing task != unfinished task. Check exact commit/target/source before any implementation. CANONICAL REPOSITORY RECONCILIATION (2026-12-20): canonical source is https://github.com/ola-di-os/OLA. Historical source links to krzysztofcieciwa07-ship-it/OLA are retained as provenance and recovery references, not as a second canonical repository. This registry remains a partial bootstrap inventory; do not mark inventory complete or infer task completion from PR state/CI alone. B5 PR #2 is merged into security/human-gate-postmerge-recovery-20261204 at f67dc014d0c2ab3ff5d82bf9181ece69bd73e226, not into main (main observed at f0a568b61b26836e66b138fb5b8ee61f5dd112b0).",
+  "source_repository": "https://github.com/ola-di-os/OLA",
   "tasks": [
     {
       "id": "OLA-CONT-001",
