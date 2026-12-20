@@ -16,7 +16,7 @@ from .database import Base, engine, SessionLocal, append_evidence_atomic, begin_
 from .models import Tenant, ApiKey, EvidenceRecord, CheckoutOrder, CheckoutOrderControl, CheckoutExecutionJob
 from .api_key_hashing import api_key_fingerprint
 from .hashchain import canonical_json
-from .invoice_contract import InvoiceContractError, build_invoice_intent, parse_invoice_intent
+from .invoice_contract import InvoiceContractError, build_invoice_intent, maybe_parse_invoice_intent, parse_invoice_intent
 from .document_store import (
     DocumentStoreError, DocumentStoreUnavailable, MAX_PDF_BYTES, store_invoice_pdf,
 )
