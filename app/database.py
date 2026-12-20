@@ -1437,7 +1437,7 @@ def migrate_postgres_schema(target_engine):
     verify_postgres_human_gate_schema(target_engine, enforce_runtime_privileges=False)
 
 
-def append_evidence_atomic(tenant_id, record_type, payload, *, producer_id="ola_runtime", deduplicate=False):
+def append_evidence_atomic(tenant_id, record_type, payload, *, producer_id="ola_runtime", deduplicate=False, record_id=None):
     """Serialize a tenant append and persist V4 inside the locked transaction.
 
     SQLite uses BEGIN IMMEDIATE; PostgreSQL uses a transaction-scoped
@@ -1451,7 +1451,7 @@ def append_evidence_atomic(tenant_id, record_type, payload, *, producer_id="ola_
         begin_write_transaction(db, tenant_id=tenant_id)
         result = append_evidence_v4_locked(
             db, tenant_id, record_type, payload,
-            producer_id=producer_id, deduplicate=deduplicate,
+            producer_id=producer_id, deduplicate=deduplicate, record_id=record_id,
         )
         if result.get("deduplicated"):
             db.rollback()
