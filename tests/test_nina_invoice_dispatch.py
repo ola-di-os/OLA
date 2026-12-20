@@ -103,3 +103,29 @@ def test_nina_blocks_noncanonical_invoice_intent_before_business_runtime(monkeyp
 
     assert result["status"] == "BLOCK"
     assert calls == []
+
+
+def test_public_nina_run_cannot_invoke_paid_invoice_service_without_checkout_context(monkeypatch):
+    import pytest
+    from app import business_runtime, main
+
+    tenant_id = str(uuid.uuid4())
+    requester_id = str(uuid.uuid4())
+    task = build_invoice_intent(str(uuid.uuid4()), "a" * 64)
+    monkeypatch.setattr(
+        main,
+        "identity_from_key",
+        lambda *_args, **_kwargs: (tenant_id, requester_id),
+    )
+
+    def unexpected_invoice_execution(*_args, **_kwargs):
+        pytest.fail("public /nina-run reached paid invoice execution without checkout context")
+
+    monkeypatch.setattr(business_runtime, "run_invoice_verify", unexpected_invoice_execution)
+    result = main.create_nina_run(
+        {"task": task, "requested_tools": ["invoice.verify"]},
+        "tenant-api-key",
+    )
+
+    assert result["status"] == "BLOCK"
+    assert result["nina"]["status"] == "BLOCK"
