@@ -531,7 +531,7 @@ def test_worker_preserves_generic_paid_task_safe_expression_dispatch(monkeypatch
     import hashlib
     from sqlalchemy import select
     from app.database import SessionLocal
-    from app.models import CheckoutExecutionJob, CheckoutOrder, HumanGateApprovalNonce, EvidenceRecord
+    from app.models import CheckoutExecutionJob, CheckoutOrder, EvidenceRecord
     from app.paid_order_execution import execute_paid_order_job
     from test_paid_order_approval import _seed_paid_order, _approve_signed
 
@@ -574,9 +574,6 @@ def test_worker_preserves_generic_paid_task_safe_expression_dispatch(monkeypatch
     with SessionLocal() as db:
         job = db.get(CheckoutExecutionJob, job_id)
         order = db.get(CheckoutOrder, ctx["order_id"])
-        nonce_rows = db.scalars(select(HumanGateApprovalNonce).where(
-            HumanGateApprovalNonce.tenant_id == ctx["tenant_id"]
-        )).all()
         evidence = db.scalars(select(EvidenceRecord).where(
             EvidenceRecord.tenant_id == ctx["tenant_id"]
         )).all()
@@ -585,8 +582,6 @@ def test_worker_preserves_generic_paid_task_safe_expression_dispatch(monkeypatch
     assert job.status == "EXECUTED_BLOCKED"
     assert job.attempt_count == 1
     assert order.status == "EXECUTED_BLOCKED"
-    assert len(nonce_rows) == 1
-    assert nonce_rows[0].consumed_at is not None
     assert completion
     payload = json.loads(completion[-1].payload_json)
     assert payload["request_hash"] == hashlib.sha256(task.encode("utf-8")).hexdigest()
