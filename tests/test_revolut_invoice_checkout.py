@@ -24,7 +24,7 @@ def test_revolut_checkout_rejects_non_invoice_service_before_provider_setup(monk
         )
 
     assert exc.value.status_code == 400
-    assert "invoice.verify" in str(exc.value.detail)
+    assert "unsupported paid service" in str(exc.value.detail)
 
 
 def test_revolut_checkout_rejects_malformed_invoice_intent_before_provider_setup(monkeypatch):
@@ -41,7 +41,7 @@ def test_revolut_checkout_rejects_malformed_invoice_intent_before_provider_setup
 
     with pytest.raises(HTTPException) as exc:
         main.create_revolut_checkout_session(
-            {"task": '{"service_id":"invoice.verify","service_version":"999"}'},
+            {"task": '{"contract":"ola.service-intent.v1","service_id":"invoice.verify","service_version":"999","document":{},"model_profile":{}}'},
             "tenant-api-key",
             "revolut-idempotency-key",
         )
