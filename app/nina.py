@@ -6,6 +6,7 @@ from .agent_runtime import run_agent_task
 
 
 REGISTERED_TOOLS = ("safe_expression", "local_mcp_tool_registry.sha256", "llm_agent", "invoice.verify")
+MAX_REQUESTED_TOOLS = 3
 
 
 @dataclass(frozen=True)
@@ -26,7 +27,7 @@ class NinaTask:
             raise ValueError("requested_tools must contain only non-empty strings")
         if not requested_tools:
             raise ValueError("requested_tools must not be empty")
-        if len(requested_tools) > len(REGISTERED_TOOLS):
+        if len(requested_tools) > MAX_REQUESTED_TOOLS:
             raise ValueError("requested_tools must be bounded")
         if len(set(requested_tools)) != len(requested_tools):
             raise ValueError("requested_tools must not contain duplicates")
