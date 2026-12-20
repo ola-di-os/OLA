@@ -434,11 +434,11 @@ def create_checkout_session(
         raise HTTPException(status_code=400, detail="task is required")
     task = task.strip()
     try:
-        parse_invoice_intent(task)
+        maybe_parse_invoice_intent(task)
     except InvoiceContractError as exc:
         raise HTTPException(
             status_code=400,
-            detail=f"paid checkout requires a valid invoice.verify service intent: {exc}",
+            detail=f"invalid or unsupported paid service intent: {exc}",
         ) from None
     if not isinstance(idempotency_key, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{8,128}", idempotency_key):
         raise HTTPException(status_code=400, detail="a valid Idempotency-Key header is required")
