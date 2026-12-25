@@ -137,6 +137,7 @@ def test_openai_and_ollama_receive_strict_response_schema(monkeypatch):
         lambda url, **kwargs: calls.append((url, kwargs)) or OpenAIResponse(),
     )
     _invoke_llm("analyst", "Assess the control.", {"response_schema": schema})
+    assert calls[-1][1]["json"]["max_output_tokens"] == 512
     assert calls[-1][1]["json"]["text"]["format"] == {
         "type": "json_schema",
         "name": "ola_nina_worker_response",
@@ -312,7 +313,7 @@ def test_ollama_generation_budget_does_not_leak_into_openai_route():
     })
     assert route.num_predict is None
     assert route.num_ctx is None
-    assert route.max_output_tokens is None
+    assert route.max_output_tokens == 512
 
 
 def test_provider_specific_budgets_are_mutually_exclusive():
