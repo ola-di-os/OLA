@@ -44,7 +44,7 @@ def proof():
             return {
                 "output": node.id,
                 "raw_output": raw_output,
-                "provider": "ollama", "model": "qwen",
+                "provider": "ollama", "model": "qwen", "served_model": "qwen",
                 "response_id": node.id,
                 "route_id": f"ollama:qwen:{node.id}",
                 "route_config": route_config,
@@ -207,6 +207,7 @@ def six_semantic_proof(*, include_semantic=True):
             "raw_output": raw_output,
             "provider": "ollama",
             "model": "qwen-test",
+            "served_model": "qwen-test",
             "response_id": node.id,
             "route_id": f"ollama:qwen-test:{node.id}",
             "route_config": route_config,
