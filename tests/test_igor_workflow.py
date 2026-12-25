@@ -122,3 +122,45 @@ def test_v2_type_tamper_is_detected_even_when_hash_is_unchanged():
     forged[0]["record_type"] = "customer.proof"
     assert verify_chain(forged) == (False, "record type or producer binding mismatch")
     assert check(forged)["status"] == "BLOCK"
+
+
+def test_independent_igor_requires_distinct_child_processes_when_requested():
+    import hashlib
+
+    events = [json.loads(row["payload_json"]) for row in proof()]
+    plan = next(event for event in events if event["event"] == "workflow.planned")
+    plan["coordinator_pid"] = 1000
+    completed = [event for event in events if event["event"] == "task.completed"]
+    for index, event in enumerate(completed, start=1):
+        event.update({
+            "worker_pid": 2000 + index,
+            "worker_parent_pid": 1000,
+            "execution_boundary": "subprocess",
+            "exit_code": 0,
+            "stderr_sha256": hashlib.sha256(b"").hexdigest(),
+            "stderr_excerpt": "",
+        })
+    report = check(rehash(events), require_process_isolation=True)
+    assert report["status"] == "VERIFIED", report
+    assert report["worker_process_count"] == 3
+    assert len(set(report["worker_pids"])) == 3
+
+
+def test_independent_igor_blocks_reused_worker_pid_or_wrong_parent():
+    import hashlib
+
+    events = [json.loads(row["payload_json"]) for row in proof()]
+    plan = next(event for event in events if event["event"] == "workflow.planned")
+    plan["coordinator_pid"] = 1000
+    completed = [event for event in events if event["event"] == "task.completed"]
+    for index, event in enumerate(completed, start=1):
+        event.update({
+            "worker_pid": 2000 if index == 2 else 2000 + index,
+            "worker_parent_pid": 999 if index == 3 else 1000,
+            "execution_boundary": "subprocess",
+            "exit_code": 0,
+            "stderr_sha256": hashlib.sha256(b"").hexdigest(),
+            "stderr_excerpt": "",
+        })
+    report = check(rehash(events), require_process_isolation=True)
+    assert report["status"] == "BLOCK", report
