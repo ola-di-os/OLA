@@ -100,7 +100,11 @@ def test_invoice_ollama_uses_bounded_context_structured_schema_and_safe_timeout(
         result = _invoke_llm("codeact", "synthetic invoice prompt", context)
 
     request = post.call_args.kwargs
-    assert request["timeout"] == 180
+    assert isinstance(request["timeout"], httpx.Timeout)
+    assert request["timeout"].connect == 5.0
+    assert request["timeout"].read == 180.0
+    assert request["timeout"].write == 10.0
+    assert request["timeout"].pool == 5.0
     assert request["json"]["options"] == {
         "temperature": 0,
         "num_ctx": 4096,
