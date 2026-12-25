@@ -95,6 +95,12 @@ def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
         plan_event = relevant[0]
         if plan_event.get("event") != "workflow.planned":
             return _result("BLOCK", "missing plan")
+        expected_provider_policy = plan_event.get("expected_provider")
+        if expected_provider_policy is not None and expected_provider_policy not in {"openai", "ollama"}:
+            return _result("BLOCK", "workflow provider policy is outside the allowlist")
+        if expected_provider is not None and expected_provider_policy != expected_provider:
+            return _result("BLOCK", "workflow provider policy does not match verifier expectation")
+        effective_expected_provider = expected_provider or expected_provider_policy
         plan = plan_event.get("nodes")
         if not isinstance(plan, list) or not 1 <= len(plan) <= 16 or _hash(plan) != plan_event.get("plan_digest"):
             return _result("BLOCK", "invalid plan digest or size")
@@ -191,6 +197,8 @@ def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
                 return _result("BLOCK", "planner provenance mismatch")
             if event.get("commit") != plan_event.get("commit"):
                 return _result("BLOCK", "run commit mismatch")
+            if event.get("expected_provider") != expected_provider_policy:
+                return _result("BLOCK", "workflow provider policy changed within run")
             if expected_commit and event.get("commit") != expected_commit:
                 return _result("BLOCK", "expected commit mismatch")
             if require_process_isolation and event.get("coordinator_pid") != coordinator_pid:
@@ -225,7 +233,9 @@ def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
                             isinstance(output.get(key), str) and bool(output[key])
                             for key in ("output", "provider", "model", "response_id"))):
                         return _result("BLOCK", "LLM provenance missing")
-                    if expected_provider and output["provider"] != expected_provider:
+                    if output["provider"] not in {"openai", "ollama"}:
+                        return _result("BLOCK", "LLM provider is outside the allowlist")
+                    if effective_expected_provider and output["provider"] != effective_expected_provider:
                         return _result("BLOCK", "LLM provider mismatch")
                     prompt_digest = output.get("prompt_digest")
                     response_digest = output.get("response_digest")
