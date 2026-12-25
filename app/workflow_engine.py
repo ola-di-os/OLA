@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import math
+import os
 import re
 import time
 import uuid
@@ -23,6 +24,12 @@ class WorkflowNode:
     tool: str
     task: str
     needs: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class WorkerExecutionResult:
+    output: object
+    metadata: dict
 
 
 def _digest(value):
@@ -93,7 +100,8 @@ class WorkflowEngine:
         record = record or (lambda event: None)
         run_id = run_id or str(uuid.uuid4())
         plan = [dict(id=n.id, tool=n.tool, task=n.task, needs=list(n.needs)) for n in nodes]
-        record({"event": "workflow.planned", "run_id": run_id, "plan_digest": _digest(plan), "nodes": plan})
+        record({"event": "workflow.planned", "run_id": run_id, "plan_digest": _digest(plan),
+                "nodes": plan, "coordinator_pid": os.getpid()})
         pending = {n.id: n for n in nodes}
         results = {}
         failures = {}
@@ -104,7 +112,17 @@ class WorkflowEngine:
             started = time.perf_counter_ns()
             value = execute(node, deps)
             finished = time.perf_counter_ns()
-            return value, started, finished
+            if isinstance(value, WorkerExecutionResult):
+                metadata = dict(value.metadata)
+                return value.output, metadata.get("worker_started_ns"), metadata.get("worker_finished_ns"), metadata
+            return value, started, finished, {
+                "worker_pid": os.getpid(),
+                "worker_parent_pid": os.getppid(),
+                "execution_boundary": "in_process",
+                "exit_code": 0,
+                "stderr_sha256": hashlib.sha256(b"").hexdigest(),
+                "stderr_excerpt": "",
+            }
 
         with ThreadPoolExecutor(max_workers=self.max_workers, thread_name_prefix="ola-nina") as pool:
             while pending or running:
@@ -144,18 +162,23 @@ class WorkflowEngine:
                 for future in done:
                     node = running.pop(future)
                     try:
-                        value, started, finished = future.result()
+                        value, started, finished, metadata = future.result()
                         serialized = json.dumps(value, ensure_ascii=False, sort_keys=True)
                         if len(serialized.encode()) > 8192:
                             raise ValueError("output exceeds policy limit")
                         results[node.id] = value
                         record({"event": "task.completed", "run_id": run_id, "node_id": node.id,
                                 "output_digest": _digest(value), "output": value,
-                                "worker_started_ns": started, "worker_finished_ns": finished})
+                                "worker_started_ns": started, "worker_finished_ns": finished,
+                                **metadata})
                     except Exception as exc:
                         failures[node.id] = type(exc).__name__
-                        record({"event": "task.failed", "run_id": run_id, "node_id": node.id,
-                                "error_class": type(exc).__name__})
+                        diagnostic = getattr(exc, "diagnostics", None)
+                        event = {"event": "task.failed", "run_id": run_id, "node_id": node.id,
+                                 "error_class": type(exc).__name__}
+                        if isinstance(diagnostic, dict):
+                            event.update(diagnostic)
+                        record(event)
         # Python cannot forcibly stop a running worker; the pool waits for
         # in-flight calls to settle before publishing any terminal result.
         # Expired workflows must never schedule dependants or claim VERIFIED.
