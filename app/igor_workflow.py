@@ -20,7 +20,7 @@ def _result(status, reason, **kw):
 
 def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
                        require_overlap=False, expected_provider=None,
-                       require_process_isolation=False):
+                       require_process_isolation=False, require_worker_schema=False):
     if not records:
         return _result("UNKNOWN", "no tenant evidence")
     try:
@@ -120,6 +120,18 @@ def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
                     if output["response_id"] in response_ids:
                         return _result("BLOCK", "duplicate LLM response ID")
                     response_ids.add(output["response_id"])
+                    if require_process_isolation:
+                        route_id = output.get("route_id")
+                        route_digest = output.get("route_config_digest")
+                        raw_digest = output.get("raw_output_sha256")
+                        if not isinstance(route_id, str) or not route_id:
+                            return _result("BLOCK", "model route identity missing")
+                        for field, digest in (("route", route_digest), ("raw output", raw_digest)):
+                            if (not isinstance(digest, str) or len(digest) != 64
+                                    or any(ch not in "0123456789abcdef" for ch in digest)):
+                                return _result("BLOCK", f"{field} digest missing or malformed")
+                    if require_worker_schema and output.get("response_schema_id") != "ola.nina-worker-response/v1":
+                        return _result("BLOCK", "worker response schema identity mismatch")
                 if require_process_isolation:
                     pid = event.get("worker_pid")
                     parent_pid = event.get("worker_parent_pid")
