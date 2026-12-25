@@ -323,6 +323,7 @@ def _invoke_llm(agent, task, context):
             "response_id_kind": "provider_response_id",
             "route_id": route.route_id,
             "route_config_digest": route.route_config_digest,
+            "route_config": route.route_config,
         }
 
     if provider == "ollama":
@@ -431,6 +432,7 @@ def _invoke_llm(agent, task, context):
             "eval_count": body.get("eval_count"),
             "route_id": route.route_id,
             "route_config_digest": route.route_config_digest,
+            "route_config": route.route_config,
         }
 
     if mode == "required":
