@@ -53,6 +53,16 @@ def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
         plan = plan_event.get("nodes")
         if not isinstance(plan, list) or not 1 <= len(plan) <= 16 or _hash(plan) != plan_event.get("plan_digest"):
             return _result("BLOCK", "invalid plan digest or size")
+        worker_context = None
+        if require_process_isolation:
+            worker_context = plan_event.get("worker_context")
+            if (not isinstance(worker_context, dict)
+                    or plan_event.get("worker_context_digest") != _hash(worker_context)):
+                return _result("BLOCK", "full worker mission context missing or digest mismatch")
+            mission_plan = worker_context.get("mission_plan")
+            if (mission_plan != plan
+                    or worker_context.get("mission_node_count") != len(plan)):
+                return _result("BLOCK", "worker mission context does not match the recorded plan")
         nodes = {}
         coordinator_pid = plan_event.get("coordinator_pid")
         if require_process_isolation and (
@@ -99,12 +109,30 @@ def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
                 deps = {dep: finishes[dep]["output"] for dep in nodes[nid]["needs"]}
                 if event.get("input_digest") != _hash({"task": nodes[nid]["task"], "deps": deps}):
                     return _result("BLOCK", "input digest mismatch")
+                if require_process_isolation:
+                    expected_context_digest = _hash({
+                        "schema": "ola.worker-request/v1",
+                        "node": {
+                            "id": nid,
+                            "tool": nodes[nid]["tool"],
+                            "task": nodes[nid]["task"],
+                            "needs": list(nodes[nid]["needs"]),
+                        },
+                        "dependencies": deps,
+                        "workflow_context": worker_context,
+                    })
+                    if event.get("worker_context_digest") != expected_context_digest:
+                        return _result("BLOCK", "worker start context digest mismatch")
                 starts[nid] = event
             elif kind == "task.completed":
                 if nid not in starts or nid in finishes:
                     return _result("BLOCK", "completion without unique start")
                 if _hash(event.get("output")) != event.get("output_digest"):
                     return _result("BLOCK", "output digest mismatch")
+                if require_process_isolation and (
+                    event.get("worker_context_digest") != starts[nid].get("worker_context_digest")
+                ):
+                    return _result("BLOCK", "worker context changed between start and completion")
                 begun, ended = event.get("worker_started_ns"), event.get("worker_finished_ns")
                 if (not isinstance(begun, int) or isinstance(begun, bool)
                         or not isinstance(ended, int) or isinstance(ended, bool)
