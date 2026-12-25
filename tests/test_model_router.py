@@ -161,3 +161,44 @@ def test_openai_and_ollama_receive_strict_response_schema(monkeypatch):
     )
     _invoke_llm("analyst", "Assess the control.", {"response_schema": schema})
     assert calls[-1][1]["json"]["format"] == schema
+
+
+def test_ollama_adapter_applies_route_context_budget_to_standard_workers(monkeypatch):
+    config = {
+        "schema": "ola.model-routes/v1",
+        "routes": {
+            "analyst": {
+                "provider": "ollama",
+                "model": "qwen2.5:3b",
+                "timeout_seconds": 600,
+                "num_predict": 512,
+                "num_ctx": 2048,
+            }
+        },
+    }
+    monkeypatch.setenv("OLA_LLM_MODE", "required")
+    monkeypatch.setenv("OLA_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("OLA_MODEL_ROUTES_JSON", json.dumps(config))
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
+    calls = []
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {
+                "message": {"content": '{"decision":"UNKNOWN"}'},
+                "created_at": "2026-12-25T18:00:00Z",
+            }
+
+    monkeypatch.setattr(
+        httpx, "post",
+        lambda url, **kwargs: calls.append((url, kwargs)) or Response(),
+    )
+    _invoke_llm("analyst", "Assess the supplied evidence.", {})
+
+    assert calls[0][1]["json"]["model"] == "qwen2.5:3b"
+    assert calls[0][1]["json"]["options"]["num_ctx"] == 2048
+    assert calls[0][1]["json"]["options"]["num_predict"] == 512
+    assert calls[0][1]["timeout"].read == 600
