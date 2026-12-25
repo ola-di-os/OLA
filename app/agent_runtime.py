@@ -121,19 +121,35 @@ _INVOICE_EXTRACTION_JSON_SCHEMA = {
 
 
 def _llm_timeout(provider, *, invoice_task=False):
-    default = 180 if provider == "ollama" and invoice_task else 15
+    """Return bounded connect/read/write/pool timeouts for a real provider call.
+
+    The configured timeout is the response-read budget. Connection setup and
+    pool acquisition remain short so an unavailable endpoint fails promptly.
+    A single 15-second cap previously overrode OLA_LLM_TIMEOUT for every
+    non-invoice worker and caused valid local inference to be misreported as
+    worker failure.
+    """
+    import math
+    import httpx
+
+    normalized_provider = str(provider).strip().lower()
+    default = 180 if normalized_provider == "ollama" and invoice_task else (
+        120 if normalized_provider == "ollama" else 60
+    )
     raw = os.getenv("OLA_LLM_TIMEOUT", str(default))
     try:
         configured = float(raw)
     except (TypeError, ValueError):
-        raise ValueError("OLA_LLM_TIMEOUT must be a positive number of seconds") from None
-    if not 1 <= configured <= 900:
+        raise ValueError("OLA_LLM_TIMEOUT must be a finite number of seconds") from None
+    if not math.isfinite(configured) or not 1 <= configured <= 900:
         raise ValueError("OLA_LLM_TIMEOUT must be between 1 and 900 seconds")
-    if provider == "openai":
-        return min(15.0, configured)
-    if provider == "ollama" and invoice_task:
-        return max(30.0, configured)
-    return min(15.0, configured)
+    return httpx.Timeout(
+        timeout=configured,
+        connect=min(5.0, configured),
+        read=configured,
+        write=min(10.0, configured),
+        pool=min(5.0, configured),
+    )
 
 
 def _safe_expression(task):
