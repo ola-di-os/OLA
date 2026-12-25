@@ -13,7 +13,10 @@ from urllib.parse import urlsplit
 
 
 _ROUTE_SCHEMA = "ola.model-routes/v1"
-_ROUTE_FIELDS = {"provider", "model", "model_digest", "timeout_seconds", "num_predict", "num_ctx"}
+_ROUTE_FIELDS = {
+    "provider", "model", "model_digest", "timeout_seconds",
+    "num_predict", "num_ctx", "max_output_tokens",
+}
 _AGENT_ID = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 _MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$")
 
@@ -27,6 +30,7 @@ class ModelRoute:
     timeout_seconds: float
     num_predict: int | None
     num_ctx: int | None
+    max_output_tokens: int | None
     route_id: str
     route_config_digest: str
     route_config: dict
@@ -114,23 +118,40 @@ def resolve_model_route(agent: str, *, invoice_task: bool = False,
         "OLA_LLM_TIMEOUT", minimum=1, maximum=900,
     )
 
-    raw_predict = config.get("num_predict", env.get("OLA_OLLAMA_NUM_PREDICT"))
     num_predict = None
-    if raw_predict is not None:
-        if isinstance(raw_predict, str) and raw_predict.isascii() and raw_predict.isdecimal():
-            raw_predict = int(raw_predict)
-        upper = 2048 if invoice_task else 512
-        lower = 128 if invoice_task else 1
-        num_predict = _bounded_int(raw_predict, "OLA_OLLAMA_NUM_PREDICT",
-                                   minimum=lower, maximum=upper)
-
-    raw_ctx = config.get("num_ctx", env.get("OLA_OLLAMA_NUM_CTX"))
     num_ctx = None
-    if raw_ctx is not None:
-        if isinstance(raw_ctx, str) and raw_ctx.isascii() and raw_ctx.isdecimal():
-            raw_ctx = int(raw_ctx)
-        num_ctx = _bounded_int(raw_ctx, "OLA_OLLAMA_NUM_CTX",
-                               minimum=2048, maximum=32768)
+    max_output_tokens = None
+    if provider == "ollama":
+        if "max_output_tokens" in config:
+            raise ValueError("max_output_tokens is only valid for OpenAI routes")
+        raw_predict = config.get("num_predict", env.get("OLA_OLLAMA_NUM_PREDICT"))
+        if raw_predict is not None:
+            if isinstance(raw_predict, str) and raw_predict.isascii() and raw_predict.isdecimal():
+                raw_predict = int(raw_predict)
+            upper = 2048 if invoice_task else 512
+            lower = 128 if invoice_task else 1
+            num_predict = _bounded_int(raw_predict, "OLA_OLLAMA_NUM_PREDICT",
+                                       minimum=lower, maximum=upper)
+
+        raw_ctx = config.get("num_ctx", env.get("OLA_OLLAMA_NUM_CTX"))
+        if raw_ctx is not None:
+            if isinstance(raw_ctx, str) and raw_ctx.isascii() and raw_ctx.isdecimal():
+                raw_ctx = int(raw_ctx)
+            num_ctx = _bounded_int(raw_ctx, "OLA_OLLAMA_NUM_CTX",
+                                   minimum=2048, maximum=32768)
+    else:
+        if "num_predict" in config or "num_ctx" in config:
+            raise ValueError("num_predict and num_ctx are only valid for Ollama routes")
+        raw_output_tokens = config.get(
+            "max_output_tokens", env.get("OLA_LLM_MAX_OUTPUT_TOKENS")
+        )
+        if raw_output_tokens is not None:
+            if isinstance(raw_output_tokens, str) and raw_output_tokens.isascii() and raw_output_tokens.isdecimal():
+                raw_output_tokens = int(raw_output_tokens)
+            max_output_tokens = _bounded_int(
+                raw_output_tokens, "OLA_LLM_MAX_OUTPUT_TOKENS",
+                minimum=1, maximum=8192,
+            )
 
     endpoint = (
         env.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
@@ -205,6 +226,7 @@ def resolve_model_route(agent: str, *, invoice_task: bool = False,
         "timeout_seconds": timeout,
         "num_predict": num_predict,
         "num_ctx": num_ctx,
+        "max_output_tokens": max_output_tokens,
         "endpoint": endpoint_identity,
         "endpoint_policy": endpoint_policy,
     }
@@ -220,6 +242,7 @@ def resolve_model_route(agent: str, *, invoice_task: bool = False,
         timeout_seconds=timeout,
         num_predict=num_predict,
         num_ctx=num_ctx,
+        max_output_tokens=max_output_tokens,
         route_id=f"{provider}:{model}:{agent}",
         route_config_digest=digest,
         route_config=material,
