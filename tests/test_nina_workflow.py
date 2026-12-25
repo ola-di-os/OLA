@@ -123,10 +123,12 @@ def test_worker_context_contains_full_workflow_contract_without_tenant_identifie
         allowed_tools=["llm_agent"],
         plan_snapshot=plan,
         provenance={"provider": "ollama", "model": "qwen", "response_id": "plan-1"},
+        run_id="run-context-1",
     )
     assert context["workflow_goal"] == "Assess six operational controls"
     assert context["allowed_tools"] == ["llm_agent"]
     assert context["workflow_plan"] == plan
+    assert context["run_id"] == "run-context-1"
     assert context["response_schema"] == NINA_WORKER_RESPONSE_SCHEMA
     assert context["output_contract"] == "ola.nina.worker-response/v1"
     assert "tenant_id" not in context
