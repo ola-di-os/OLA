@@ -202,3 +202,50 @@ def test_ollama_adapter_applies_route_context_budget_to_standard_workers(monkeyp
     assert calls[0][1]["json"]["options"]["num_ctx"] == 2048
     assert calls[0][1]["json"]["options"]["num_predict"] == 512
     assert calls[0][1]["timeout"].read == 600
+
+
+def test_router_blocks_non_loopback_ollama_http_before_provider_call():
+    with pytest.raises(ValueError, match="Ollama HTTP endpoint must be loopback"):
+        resolve_model_route("analyst", environ={
+            "OLA_LLM_PROVIDER": "ollama",
+            "OLA_LLM_MODEL": "qwen2.5:3b",
+            "OLLAMA_BASE_URL": "http://192.0.2.10:11434",
+        })
+
+
+@pytest.mark.parametrize("base_url", [
+    "http://api.openai.com/v1",
+    "https://api.openai.com:8443/v1",
+    "https://unapproved.example/v1",
+])
+def test_router_blocks_unapproved_openai_endpoint_before_provider_call(base_url):
+    with pytest.raises(ValueError, match="OpenAI endpoint must use HTTPS"):
+        resolve_model_route("reviewer", environ={
+            "OLA_LLM_PROVIDER": "openai",
+            "OLA_LLM_MODEL": "gpt-review-model",
+            "OPENAI_BASE_URL": base_url,
+            "OLA_LLM_ALLOWED_HOSTS": "api.openai.com",
+        })
+
+
+def test_route_manifest_binds_endpoint_identity_and_policy():
+    route = resolve_model_route("analyst", environ={
+        "OLA_LLM_PROVIDER": "ollama",
+        "OLA_LLM_MODEL": "qwen2.5:3b",
+        "OLLAMA_BASE_URL": "http://127.0.0.1:11434",
+    })
+    assert route.route_config["endpoint"] == {
+        "scheme": "http",
+        "host": "127.0.0.1",
+        "port": 11434,
+        "path": "",
+    }
+    assert route.route_config["endpoint_policy"] == {
+        "kind": "ollama-loopback-or-https-allowlist",
+        "allowed_hosts": [],
+    }
+    from hashlib import sha256
+    material = json.dumps(
+        route.route_config, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode()
+    assert sha256(material).hexdigest() == route.route_config_digest
