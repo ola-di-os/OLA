@@ -124,7 +124,7 @@ def resolve_model_route(agent: str, *, invoice_task: bool = False,
     if provider == "ollama":
         if "max_output_tokens" in config:
             raise ValueError("max_output_tokens is only valid for OpenAI routes")
-        default_predict = 2048 if invoice_task else 512
+        default_predict = 1024 if invoice_task else 512
         raw_predict = config.get(
             "num_predict",
             env.get("OLA_OLLAMA_NUM_PREDICT", str(default_predict)),
