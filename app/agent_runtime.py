@@ -329,15 +329,16 @@ def _invoke_llm(agent, task, context):
         base_url = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").strip().rstrip("/")
         base_url = _validate_ollama_base_url(base_url)
         options = {"temperature": 0}
+        if route.num_ctx is not None:
+            options["num_ctx"] = route.num_ctx
+        elif invoice_task:
+            options["num_ctx"] = int(os.getenv("OLA_OLLAMA_NUM_CTX", "4096"))
+
         if invoice_task:
-            context_size = route.num_ctx if route.num_ctx is not None else int(os.getenv("OLA_OLLAMA_NUM_CTX", "4096"))
             token_budget = route.num_predict if route.num_predict is not None else int(os.getenv("OLA_OLLAMA_NUM_PREDICT", "1024"))
-            options["num_ctx"] = context_size
             options["num_predict"] = token_budget
-        else:
-            token_budget = route.num_predict
-            if token_budget is not None:
-                options["num_predict"] = token_budget
+        elif route.num_predict is not None:
+            options["num_predict"] = route.num_predict
         payload = {
             "model": model,
             "messages": [
