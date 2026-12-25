@@ -294,21 +294,45 @@ def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
                         route_digest = output.get("route_config_digest")
                         route_config = output.get("route_config")
                         raw_digest = output.get("raw_output_sha256")
+                        raw_output = output.get("raw_output")
+                        provider_name = output.get("provider")
+                        model_name = output.get("model")
                         if not isinstance(route_id, str) or route_id != (
-                                f"{output.get('provider')}:{output.get('model')}:{nid}"):
+                                f"{provider_name}:{model_name}:{nid}"):
                             return _result("BLOCK", "model route identity missing or inconsistent")
                         if not isinstance(route_config, dict) or _hash(route_config) != route_digest:
                             return _result("BLOCK", "model route manifest digest mismatch")
                         endpoint = route_config.get("endpoint")
+                        timeout_value = route_config.get("timeout_seconds")
+                        num_predict = route_config.get("num_predict")
+                        num_ctx = route_config.get("num_ctx")
                         if (
-                            route_config.get("agent") != nid
-                            or route_config.get("provider") != output.get("provider")
-                            or route_config.get("model") != output.get("model")
+                            route_config.get("schema") != "ola.model-routes/v1"
+                            or route_config.get("agent") != nid
+                            or route_config.get("provider") != provider_name
+                            or provider_name not in {"openai", "ollama"}
+                            or route_config.get("model") != model_name
+                            or not isinstance(timeout_value, (int, float))
+                            or isinstance(timeout_value, bool)
+                            or not 1 <= timeout_value <= 900
+                            or (num_predict is not None and (
+                                not isinstance(num_predict, int) or isinstance(num_predict, bool)
+                                or not 1 <= num_predict <= 2048
+                            ))
+                            or (num_ctx is not None and (
+                                not isinstance(num_ctx, int) or isinstance(num_ctx, bool)
+                                or not 2048 <= num_ctx <= 32768
+                            ))
                             or not isinstance(endpoint, dict)
                             or set(endpoint) != {"scheme", "host", "port", "path"}
                             or endpoint.get("scheme") not in {"http", "https"}
                             or not isinstance(endpoint.get("host"), str)
                             or not endpoint["host"]
+                            or (endpoint.get("port") is not None and (
+                                not isinstance(endpoint.get("port"), int)
+                                or isinstance(endpoint.get("port"), bool)
+                                or not 1 <= endpoint["port"] <= 65535
+                            ))
                             or not isinstance(endpoint.get("path"), str)
                         ):
                             return _result("BLOCK", "model route manifest fields are inconsistent")
@@ -316,6 +340,17 @@ def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
                             if (not isinstance(digest, str) or len(digest) != 64
                                     or any(ch not in "0123456789abcdef" for ch in digest)):
                                 return _result("BLOCK", f"{field} digest missing or malformed")
+                        if not isinstance(raw_output, str):
+                            return _result("BLOCK", "raw model response is missing")
+                        if hashlib.sha256(raw_output.encode("utf-8")).hexdigest() != raw_digest:
+                            return _result("BLOCK", "raw model response digest mismatch")
+                        if require_worker_schema:
+                            try:
+                                raw_parsed = json.loads(raw_output)
+                            except (TypeError, ValueError):
+                                return _result("BLOCK", "raw structured model response is invalid JSON")
+                            if raw_parsed != output.get("output"):
+                                return _result("BLOCK", "parsed worker output differs from raw model response")
                     if require_worker_schema and output.get("response_schema_id") != "ola.nina-worker-response/v1":
                         return _result("BLOCK", "worker response schema identity mismatch")
                 if require_process_isolation:
