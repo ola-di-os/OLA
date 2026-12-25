@@ -180,12 +180,11 @@ def resolve_model_route(agent: str, *, invoice_task: bool = False,
             loopback = hostname == "localhost"
         if parsed_endpoint.scheme.lower() == "http" and not loopback:
             raise ValueError("Ollama HTTP endpoint must be loopback")
-        if (
-            parsed_endpoint.scheme.lower() == "https"
-            and not loopback
-            and hostname not in allowed_hosts
-        ):
-            raise ValueError("Ollama HTTPS endpoint must be allowlisted")
+        if parsed_endpoint.scheme.lower() == "https" and not loopback:
+            if hostname not in allowed_hosts:
+                raise ValueError("Ollama HTTPS endpoint must be allowlisted")
+            if port not in {None, 443}:
+                raise ValueError("Ollama HTTPS endpoint must use port 443")
         endpoint_policy = {
             "kind": "ollama-loopback-or-https-allowlist",
             "allowed_hosts": allowed_hosts,
