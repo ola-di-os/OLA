@@ -4,6 +4,7 @@ Certifies integrity/consistency of *captured* local events, not an external
 attestation that requests were truly handled by the named LLM provider.
 """
 import hashlib
+import ipaddress
 import json
 import re
 
@@ -303,11 +304,61 @@ def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
                         if not isinstance(route_config, dict) or _hash(route_config) != route_digest:
                             return _result("BLOCK", "model route manifest digest mismatch")
                         endpoint = route_config.get("endpoint")
+                        endpoint_policy = route_config.get("endpoint_policy")
                         timeout_value = route_config.get("timeout_seconds")
                         num_predict = route_config.get("num_predict")
                         num_ctx = route_config.get("num_ctx")
+                        endpoint_policy_ok = False
+                        if (
+                            isinstance(endpoint, dict)
+                            and set(endpoint) == {"scheme", "host", "port", "path"}
+                            and endpoint.get("scheme") in {"http", "https"}
+                            and isinstance(endpoint.get("host"), str)
+                            and endpoint["host"]
+                            and isinstance(endpoint.get("path"), str)
+                            and (endpoint.get("port") is None or (
+                                isinstance(endpoint.get("port"), int)
+                                and not isinstance(endpoint.get("port"), bool)
+                                and 1 <= endpoint["port"] <= 65535
+                            ))
+                            and isinstance(endpoint_policy, dict)
+                            and set(endpoint_policy) == {"kind", "allowed_hosts"}
+                            and isinstance(endpoint_policy.get("allowed_hosts"), list)
+                            and all(
+                                isinstance(host, str) and host == host.lower().rstrip(".")
+                                for host in endpoint_policy["allowed_hosts"]
+                            )
+                        ):
+                            host = endpoint["host"].lower().rstrip(".")
+                            allowed_hosts = set(endpoint_policy["allowed_hosts"])
+                            try:
+                                loopback = ipaddress.ip_address(host).is_loopback
+                            except ValueError:
+                                loopback = host == "localhost"
+                            if provider_name == "openai":
+                                endpoint_policy_ok = (
+                                    endpoint_policy.get("kind") == "https-host-allowlist"
+                                    and endpoint["scheme"] == "https"
+                                    and host in allowed_hosts
+                                    and endpoint.get("port") in {None, 443}
+                                )
+                            elif provider_name == "ollama":
+                                endpoint_policy_ok = (
+                                    endpoint_policy.get("kind") == "ollama-loopback-or-https-allowlist"
+                                    and (
+                                        (endpoint["scheme"] == "http" and loopback)
+                                        or (
+                                            endpoint["scheme"] == "https"
+                                            and (loopback or host in allowed_hosts)
+                                        )
+                                    )
+                                )
                         if (
                             route_config.get("schema") != "ola.model-routes/v1"
+                            or set(route_config) != {
+                                "schema", "agent", "provider", "model", "timeout_seconds",
+                                "num_predict", "num_ctx", "endpoint", "endpoint_policy",
+                            }
                             or route_config.get("agent") != nid
                             or route_config.get("provider") != provider_name
                             or provider_name not in {"openai", "ollama"}
@@ -323,19 +374,9 @@ def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
                                 not isinstance(num_ctx, int) or isinstance(num_ctx, bool)
                                 or not 2048 <= num_ctx <= 32768
                             ))
-                            or not isinstance(endpoint, dict)
-                            or set(endpoint) != {"scheme", "host", "port", "path"}
-                            or endpoint.get("scheme") not in {"http", "https"}
-                            or not isinstance(endpoint.get("host"), str)
-                            or not endpoint["host"]
-                            or (endpoint.get("port") is not None and (
-                                not isinstance(endpoint.get("port"), int)
-                                or isinstance(endpoint.get("port"), bool)
-                                or not 1 <= endpoint["port"] <= 65535
-                            ))
-                            or not isinstance(endpoint.get("path"), str)
+                            or not endpoint_policy_ok
                         ):
-                            return _result("BLOCK", "model route manifest fields are inconsistent")
+                            return _result("BLOCK", "model route manifest fields or endpoint policy are inconsistent")
                         for field, digest in (("route", route_digest), ("raw output", raw_digest)):
                             if (not isinstance(digest, str) or len(digest) != 64
                                     or any(ch not in "0123456789abcdef" for ch in digest)):
