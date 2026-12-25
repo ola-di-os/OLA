@@ -115,6 +115,7 @@ def execute_registered_node(node, deps, workflow_context=None):
             "route_config_digest": response.get("route_config_digest"),
             "route_config": response.get("route_config"),
             "response_schema_id": NINA_WORKER_RESPONSE_SCHEMA_ID if structured_output else None,
+            "raw_output": output,
             "raw_output_sha256": _digest(output),
         }
         return result
