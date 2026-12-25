@@ -8,6 +8,7 @@ import hashlib
 import hashlib
 import json
 import os
+import uuid
 
 from .process_boundary import (
     ProcessBoundaryError,
@@ -251,9 +252,9 @@ def execute_registered_node(node, deps, *, worker_context=None,
     raise WorkflowPlanError("tool not permitted by workflow executor")
 
 
-def build_worker_context(*, goal, allowed_tools, plan_snapshot, provenance):
+def build_worker_context(*, goal, allowed_tools, plan_snapshot, provenance, run_id=None):
     """Build the complete model-visible task context without tenant identity data."""
-    return {
+    context = {
         "workflow_goal": goal,
         "allowed_tools": list(allowed_tools),
         "workflow_plan": plan_snapshot,
@@ -264,6 +265,11 @@ def build_worker_context(*, goal, allowed_tools, plan_snapshot, provenance):
         "output_contract": "ola.nina.worker-response/v1",
         "response_schema": NINA_WORKER_RESPONSE_SCHEMA,
     }
+    if run_id is not None:
+        if not isinstance(run_id, str) or not run_id.strip():
+            raise ValueError("run_id must be a non-empty string")
+        context["run_id"] = run_id
+    return context
 
 
 def run_nina_workflow(*, tenant_id, requester_id, goal, allowed_tools, append,
@@ -284,11 +290,13 @@ def run_nina_workflow(*, tenant_id, requester_id, goal, allowed_tools, append,
         {"id": n.id, "tool": n.tool, "task": n.task, "needs": list(n.needs)}
         for n in nodes
     ]
+    run_id = str(uuid.uuid4())
     worker_context = build_worker_context(
         goal=goal,
         allowed_tools=allowed_tools,
         plan_snapshot=plan_snapshot,
         provenance=provenance,
+        run_id=run_id,
     )
 
     process_isolated = executor is execute_registered_node
@@ -348,7 +356,7 @@ def run_nina_workflow(*, tenant_id, requester_id, goal, allowed_tools, append,
         result = WorkflowEngine(
             max_workers=min(8, max(1, len(nodes))),
             deadline_seconds=workflow_deadline,
-        ).run(nodes, run_node, record)
+        ).run(nodes, run_node, record, run_id=run_id)
     finally:
         if slot_pool is not None:
             slot_pool.cleanup()
