@@ -101,3 +101,45 @@ def test_workflow_deadline_blocks_downstream_and_never_claims_success():
 def test_invalid_workflow_deadline_fails_closed(deadline):
     with pytest.raises(ValueError, match="workflow deadline"):
         WorkflowEngine(deadline_seconds=deadline)
+
+
+def test_semantic_completion_validator_is_evidenced_and_blocks_non_pass():
+    plan = validate_plan({"nodes": [
+        {"id": "worker", "tool": "safe_expression", "task": "2+3", "needs": []},
+    ]}, allowed_tools={"safe_expression"})
+    events = []
+    calls = []
+
+    def validate(results):
+        calls.append(results)
+        return {
+            "status": "FAIL",
+            "checks": {"worker": False},
+            "reason": "one independent semantic assertion failed",
+        }
+
+    result = WorkflowEngine(max_workers=1).run(
+        plan, lambda node, _deps: "5", events.append,
+        completion_validator=validate,
+    )
+
+    assert calls == [{"worker": "5"}]
+    assert result["status"] == "BLOCK"
+    assert events[-1]["event"] == "workflow.failed"
+    assert events[-1]["semantic_validation"]["status"] == "FAIL"
+
+
+def test_semantic_completion_validator_pass_is_bound_to_terminal_evidence():
+    plan = validate_plan({"nodes": [
+        {"id": "worker", "tool": "safe_expression", "task": "2+3", "needs": []},
+    ]}, allowed_tools={"safe_expression"})
+    events = []
+    result = WorkflowEngine(max_workers=1).run(
+        plan, lambda node, _deps: "5", events.append,
+        completion_validator=lambda results: {
+            "status": "PASS", "checks": {"worker": results["worker"] == "5"},
+        },
+    )
+    assert result["status"] == "COMPLETED_UNVERIFIED"
+    assert events[-1]["event"] == "workflow.completed"
+    assert events[-1]["semantic_validation"]["status"] == "PASS"
