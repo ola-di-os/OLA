@@ -197,8 +197,52 @@ def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
             return _result("BLOCK", "terminal summary mismatch or incomplete nodes")
         if require_semantic_pass:
             semantic = terminal.get("semantic_validation")
+            expected_semantic_nodes = {
+                "tls_certificate_expiry",
+                "tls_protocol_posture",
+                "tls_missing_evidence",
+                "backup_failure_domain",
+                "backup_restore_test",
+                "backup_rpo_rto",
+            }
+            if (
+                len(nodes) != 6
+                or set(nodes) != expected_semantic_nodes
+                or any(node["tool"] != "llm_agent" or node["needs"] for node in nodes.values())
+            ):
+                return _result("BLOCK", "six-worker semantic acceptance plan mismatch")
             if not isinstance(semantic, dict) or semantic.get("status") != "PASS":
                 return _result("BLOCK", "independent semantic acceptance is missing or not PASS")
+            semantic_checks = semantic.get("checks")
+            if (
+                semantic.get("schema_id") != "ola.nina-six-worker-semantics/v1"
+                or semantic.get("worker_count") != 6
+                or semantic.get("passed_count") != 6
+                or semantic.get("failed_count") != 0
+                or not isinstance(semantic_checks, dict)
+                or set(semantic_checks) != expected_semantic_nodes
+            ):
+                return _result("BLOCK", "semantic acceptance report is incomplete or malformed")
+            for node_id in expected_semantic_nodes:
+                check = semantic_checks[node_id]
+                completed_output = finishes[node_id].get("output")
+                worker_output = completed_output.get("output") if isinstance(completed_output, dict) else None
+                if (
+                    not isinstance(check, dict)
+                    or check.get("status") != "PASS"
+                    or not isinstance(check.get("assertions"), dict)
+                    or not check["assertions"]
+                    or not all(value is True for value in check["assertions"].values())
+                    or not isinstance(worker_output, dict)
+                    or check.get("decision") != worker_output.get("decision")
+                    or not isinstance(worker_output.get("findings"), list)
+                    or not worker_output["findings"]
+                    or not isinstance(worker_output.get("unknowns"), list)
+                    or not worker_output["unknowns"]
+                    or not isinstance(worker_output.get("recommendations"), list)
+                    or not worker_output["recommendations"]
+                ):
+                    return _result("BLOCK", "semantic report does not match the recorded worker output")
         overlap = 0
         llm_ids = [nid for nid, node in nodes.items() if node["tool"] == "llm_agent"]
         for index, a in enumerate(llm_ids):
