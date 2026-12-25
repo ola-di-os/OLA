@@ -289,3 +289,13 @@ def test_model_router_rejects_malformed_provider_model_digest():
     }
     with pytest.raises(ValueError, match="model_digest"):
         resolve_model_route("analyst", environ={"OLA_MODEL_ROUTES_JSON": json.dumps(config)})
+
+
+def test_router_blocks_nonstandard_remote_ollama_https_port():
+    with pytest.raises(ValueError, match="Ollama HTTPS endpoint must use port 443"):
+        resolve_model_route("analyst", environ={
+            "OLA_LLM_PROVIDER": "ollama",
+            "OLA_LLM_MODEL": "qwen2.5:3b",
+            "OLLAMA_BASE_URL": "https://ollama.example:11434",
+            "OLA_OLLAMA_ALLOWED_HOSTS": "ollama.example",
+        })
