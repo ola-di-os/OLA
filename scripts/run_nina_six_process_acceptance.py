@@ -23,18 +23,49 @@ def main() -> int:
         os.getenv("OLA_LLM_MODEL") or os.getenv("OLLAMA_MODEL")
     ):
         raise RuntimeError("a real provider and exact model identifier must be configured")
-    if "OLA_MODEL_ROUTES_JSON" not in os.environ:
-        os.environ["OLA_MODEL_ROUTES_JSON"] = json.dumps({
-            "schema": "ola.model-routes/v1",
-            "routes": {
-                "*": {
-                    "provider": os.environ["OLA_LLM_PROVIDER"],
-                    "timeout_seconds": 600,
-                    "num_predict": 512,
-                    "num_ctx": 2048,
-                }
-            },
-        }, sort_keys=True, separators=(",", ":"))
+    provider = os.environ["OLA_LLM_PROVIDER"].strip().lower()
+    configured_model = os.getenv("OLA_LLM_MODEL") or os.getenv("OLLAMA_MODEL")
+    if provider == "ollama":
+        acceptance_model = os.getenv("OLA_SIX_WORKER_ACCEPTANCE_MODEL", "qwen2.5:3b")
+        pull = subprocess.run(
+            ["ollama", "pull", acceptance_model],
+            capture_output=True,
+            text=True,
+            timeout=900,
+            env=dict(os.environ),
+            shell=False,
+            check=False,
+        )
+        if pull.returncode != 0:
+            raise RuntimeError(
+                "the exact six-worker Ollama acceptance model could not be prepared"
+            )
+        configured_model = acceptance_model
+        os.environ["OLA_LLM_MODEL"] = acceptance_model
+        os.environ["OLLAMA_MODEL"] = acceptance_model
+    if not configured_model:
+        raise RuntimeError("an explicit provider model is required for six-worker acceptance")
+
+    routes = {
+        "schema": "ola.model-routes/v1",
+        "routes": {
+            "*": {
+                "provider": provider,
+                "model": configured_model,
+                "timeout_seconds": 600,
+            }
+        },
+    }
+    if provider == "ollama":
+        routes["routes"]["*"].update({
+            "num_predict": 512,
+            "num_ctx": 2048,
+        })
+    # The acceptance run pins its route manifest; no inherited wildcard
+    # configuration may silently change a worker's provider or model.
+    os.environ["OLA_MODEL_ROUTES_JSON"] = json.dumps(
+        routes, sort_keys=True, separators=(",", ":")
+    )
 
     from app.database import SessionLocal
     from app.main import append_record, read_tenant_evidence
@@ -79,7 +110,7 @@ def main() -> int:
         fetch_records=read_tenant_evidence,
         planner=lambda _goal, _tools: (nodes, plan_provenance),
         require_overlap=True,
-        expected_provider=None,
+        expected_provider=provider,
         max_workers=6,
         worker_timeout_seconds=600,
         workflow_deadline_seconds=1800,
@@ -139,6 +170,7 @@ def main() -> int:
             "tenant_id": tenant_id,
             "run_id": result.get("run_id"),
             "expected_commit": source_commit,
+            "expected_provider": provider,
             "coordinator_pid": coordinator_pid,
         }).encode("utf-8"),
         capture_output=True,
