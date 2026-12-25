@@ -5,7 +5,6 @@ worker runs once in its own OS process. Provider concurrency is bounded by OS
 file locks that are automatically released when a worker process exits.
 """
 import hashlib
-import hashlib
 import json
 import os
 import uuid
@@ -311,7 +310,7 @@ def run_nina_workflow(*, tenant_id, requester_id, goal, allowed_tools, append,
         provider_slots = _bounded_integer_env(
             "OLA_LLM_MAX_CONCURRENT_REQUESTS", 2, 1, 6
         )
-        slot_pool = create_provider_slot_pool(provider_slots)
+        slot_pool = create_provider_slot_pool(provider_slots, shared=True)
         worker_timeout = _bounded_integer_env(
             "OLA_NINA_WORKER_TIMEOUT", 900, 1, 900
         )
