@@ -88,7 +88,7 @@ def create_provider_slot_pool(slots, *, shared=False, directory=None):
                 descriptor = None
             if descriptor is not None:
                 with os.fdopen(descriptor, "wb") as stream:
-                    stream.write(b"\\0")
+                    stream.write(b"\0")
             if os.name != "nt":
                 os.chmod(path, 0o600)
     except Exception:
