@@ -19,13 +19,34 @@ def proof():
         if node.tool == "llm_agent":
             import hashlib
             barrier.wait()
+            route_config = {
+                "schema": "ola.model-routes/v1",
+                "agent": node.id,
+                "provider": "ollama",
+                "model": "qwen",
+                "timeout_seconds": 120,
+                "num_predict": 64,
+                "num_ctx": 2048,
+                "endpoint": {
+                    "scheme": "http", "host": "127.0.0.1",
+                    "port": 11434, "path": "",
+                },
+            }
+            route_digest = hashlib.sha256(json.dumps(
+                route_config, sort_keys=True, ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode("utf-8")).hexdigest()
+            raw_output = node.id
             return {
-                "output": node.id, "provider": "ollama", "model": "qwen",
+                "output": node.id,
+                "raw_output": raw_output,
+                "provider": "ollama", "model": "qwen",
                 "response_id": node.id,
                 "route_id": f"ollama:qwen:{node.id}",
-                "route_config_digest": hashlib.sha256(node.id.encode()).hexdigest(),
-                "raw_output_sha256": hashlib.sha256(node.id.encode()).hexdigest(),
-                "response_schema_id": "ola.nina-worker-response/v1",
+                "route_config": route_config,
+                "route_config_digest": route_digest,
+                "raw_output_sha256": hashlib.sha256(raw_output.encode()).hexdigest(),
+                "response_schema_id": None,
             }
         return "4"
 
@@ -153,14 +174,36 @@ def six_semantic_proof(*, include_semantic=True):
             "recommendations": ["Perform the explicitly identified verification action."],
         }
         digest = hashlib.sha256(node.id.encode()).hexdigest()
+        raw_output = json.dumps(
+            worker_response, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        )
+        route_config = {
+            "schema": "ola.model-routes/v1",
+            "agent": node.id,
+            "provider": "ollama",
+            "model": "qwen-test",
+            "timeout_seconds": 600,
+            "num_predict": 512,
+            "num_ctx": 2048,
+            "endpoint": {
+                "scheme": "http", "host": "127.0.0.1",
+                "port": 11434, "path": "",
+            },
+        }
+        route_digest = hashlib.sha256(json.dumps(
+            route_config, sort_keys=True, ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")).hexdigest()
         return {
             "output": worker_response,
+            "raw_output": raw_output,
             "provider": "ollama",
             "model": "qwen-test",
             "response_id": node.id,
             "route_id": f"ollama:qwen-test:{node.id}",
-            "route_config_digest": digest,
-            "raw_output_sha256": digest,
+            "route_config": route_config,
+            "route_config_digest": route_digest,
+            "raw_output_sha256": hashlib.sha256(raw_output.encode("utf-8")).hexdigest(),
             "response_schema_id": "ola.nina-worker-response/v1",
         }
 
