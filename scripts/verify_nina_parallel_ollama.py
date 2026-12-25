@@ -44,6 +44,7 @@ def main():
             "response_id": "ci-plan-defined-in-source-" + commit[:12],
         }),
         require_overlap=True, expected_provider="ollama",
+        structured_output=False,
     )
     evidence = read_tenant_evidence(tenant_id)
     igor = verify_dag_records(evidence, tenant_id=tenant_id, run_id=result["run_id"],
@@ -80,6 +81,7 @@ def main():
         append=append_record, fetch_records=read_tenant_evidence,
         planner=lambda goal, tools: model_plan(goal, tools, independent_only=True),
         require_overlap=True, expected_provider="ollama",
+        structured_output=False,
     )
     autonomous_evidence = read_tenant_evidence(autonomous_tenant_id)
     autonomous_igor = verify_dag_records(
@@ -138,6 +140,29 @@ def main():
         json.dump(proof, out, indent=2, sort_keys=True)
     with open("nina-parallel-ollama-evidence.json", "w", encoding="utf-8") as out:
         json.dump(evidence, out, indent=2, sort_keys=True)
+
+    # Extend the existing uploaded proof artifact with the full six-worker
+    # acceptance bundle. This preserves the current CI artifact contract and
+    # keeps the six-worker evidence attached to the same exact source SHA.
+    from run_nina_six_process_acceptance import main as six_worker_acceptance_main
+
+    six_exit = six_worker_acceptance_main()
+    with open("nina-six-process-proof.json", encoding="utf-8") as source:
+        six_proof = json.load(source)
+    with open("nina-six-process-evidence.json", encoding="utf-8") as source:
+        six_evidence = json.load(source)
+    proof["six_worker_acceptance"] = six_proof
+    proof["six_worker_evidence"] = six_evidence
+    with open("nina-parallel-ollama-proof.json", "w", encoding="utf-8") as out:
+        json.dump(proof, out, indent=2, sort_keys=True)
+    print(json.dumps({
+        "parallel_dag_status": proof["status"],
+        "six_worker_acceptance_status": "PASS" if six_exit == 0 else "FAIL",
+        "six_worker_count": six_proof.get("worker_count"),
+        "fresh_igor_ok": (six_proof.get("fresh_igor") or {}).get("ok"),
+    }, sort_keys=True))
+    if six_exit != 0:
+        raise SystemExit(six_exit)
     print(json.dumps(proof, sort_keys=True))
 
 

@@ -83,8 +83,17 @@ def test_llm_agent_attaches_model_provenance(monkeypatch):
     mod = ModuleType("app.agent_runtime")
     mod._invoke_llm = lambda *args: {"invocation_type": "real_llm", "response_id": "id42", "output": "answer", "provider": "ollama", "model": "qwen"}
     monkeypatch.setitem(sys.modules, "app.agent_runtime", mod)
-    result = execute_registered_node(WorkflowNode("worker2", "llm_agent", "analysis", ()), {})
-    assert result == {"output": "answer", "provider": "ollama", "model": "qwen", "response_id": "id42"}
+    result = execute_registered_node(
+        WorkflowNode("worker2", "llm_agent", "analysis", ()), {},
+        workflow_context={"structured_output": False},
+    )
+    assert result["output"] == "answer"
+    assert result["provider"] == "ollama"
+    assert result["model"] == "qwen"
+    assert result["response_id"] == "id42"
+    assert result["route_id"] == "ollama:qwen:worker2"
+    assert result["response_schema_id"] is None
+    assert len(result["raw_output_sha256"]) == 64
 
 
 def test_planner_requires_real_model_and_json(monkeypatch):

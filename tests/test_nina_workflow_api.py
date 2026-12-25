@@ -30,38 +30,91 @@ def test_workflow_endpoint_is_disabled_by_default(monkeypatch):
     assert "disabled" in response.json()["detail"]
 
 
-def test_workflow_endpoint_runs_real_route_with_mocked_external_model(monkeypatch):
+def test_workflow_endpoint_runs_real_route_with_local_provider_and_process_workers(monkeypatch):
+    import json
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Lock, Thread
+
     key = f"workflow-enabled-{uuid.uuid4()}"
     _tenant(key)
     monkeypatch.setenv("OLA_PARALLEL_WORKFLOWS_ENABLED", "1")
-    monkeypatch.delenv("OLA_REQUIRE_BUILD_INFO", raising=False)
-    monkeypatch.setenv("OLA_RUNTIME_COMMIT", "e" * 40)
+    monkeypatch.setenv("OLA_LLM_PROVIDER", "ollama")
+    monkeypatch.setenv("OLA_LLM_MODE", "required")
+    monkeypatch.setenv("OLA_LLM_MODEL", "workflow-test-model")
+    monkeypatch.setenv("OLA_LLM_TIMEOUT", "30")
     calls = []
+    calls_lock = Lock()
 
-    def fake_provider(agent, task, context):
-        calls.append(agent)
-        if agent == "nina_dag_planner":
-            return {
-                "invocation_type": "real_llm", "response_id": "plan-response-id",
-                "provider": "ollama", "model": "mock-model",
-                "output": '{"nodes":[{"id":"analyst","tool":"llm_agent","task":"analyse","needs":[]},'
-                          '{"id":"reviewer","tool":"llm_agent","task":"review","needs":["analyst"]}]}',
-            }
-        return {
-            "invocation_type": "real_llm", "response_id": f"agent-{agent}",
-            "provider": "ollama", "model": "mock-model", "output": f"result:{agent}",
-        }
+    class ProviderHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            request = json.loads(self.rfile.read(length))
+            prompt = json.loads(request["messages"][1]["content"])
+            agent = prompt["agent"]
+            with calls_lock:
+                calls.append(agent)
+            if agent == "nina_dag_planner":
+                output = (
+                    '{"nodes":['
+                    '{"id":"analyst","tool":"llm_agent","task":"analyse TLS","needs":[]},'
+                    '{"id":"reviewer","tool":"llm_agent","task":"analyse backups","needs":[]}'
+                    ']}'
+                )
+            else:
+                output = json.dumps({
+                    "decision": "CONDITIONAL",
+                    "findings": [{
+                        "severity": "MEDIUM",
+                        "fact": f"{agent} completed its independent evidence review.",
+                        "risk": "The synthetic fixture does not establish production readiness.",
+                    }],
+                    "unknowns": ["External runtime evidence is not part of this fixture."],
+                    "recommendations": ["Run the independent release acceptance gate."],
+                })
+            body = json.dumps({
+                "message": {"content": output},
+                "created_at": "2026-12-25T18:00:00Z",
+                "total_duration": 123456,
+                "prompt_eval_count": 12,
+                "eval_count": 8,
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
 
-    monkeypatch.setattr(agent_runtime, "_invoke_llm", fake_provider)
-    response = TestClient(app).post("/nina-workflow",
-        headers={"X-API-Key": key}, json={"task": "analyse, review and report", "requested_tools": ["llm_agent"]})
-    assert response.status_code == 200
+        def log_message(self, _format, *_args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), ProviderHandler)
+    server_thread = Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+    monkeypatch.setenv(
+        "OLLAMA_BASE_URL",
+        f"http://127.0.0.1:{server.server_address[1]}",
+    )
+    try:
+        response = TestClient(app).post(
+            "/nina-workflow",
+            headers={"X-API-Key": key},
+            json={"task": "analyse, review and report", "requested_tools": ["llm_agent"]},
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        server_thread.join(timeout=3)
+
+    assert response.status_code == 200, response.text
     body = response.json()
     assert body["status"] == "COMPLETED_UNVERIFIED"
     assert body["verified"] is False
     assert body["human_gate"] == "NOT_APPROVED"
+    assert body["igor"]["status"] == "VERIFIED", body["igor"]
+    assert body["igor"]["worker_process_count"] == 2
+    assert len(set(body["igor"]["worker_pids"])) == 2
     assert len(body["evidence_ids"]) == 6
-    assert calls == ["nina_dag_planner", "analyst", "reviewer"]
+    assert sorted(calls) == ["analyst", "nina_dag_planner", "reviewer"]
 
 
 def test_workflow_endpoint_does_not_grant_llm_when_tools_are_omitted(monkeypatch):
@@ -161,8 +214,8 @@ def test_nina_parallel_gate_checks_out_exact_head_on_pr_and_runs_on_main_push():
     from pathlib import Path
     source = (Path(__file__).resolve().parents[1]
               / ".github/workflows/nina-parallel-dag.yml").read_text()
-    assert "\n  push:\n    branches: [main]\n" in source
-    assert "\n  pull_request:\n    branches: [main]\n" in source
+    assert "\n  push:\n    branches: [main, fix/nina-six-process-diagnostics-20261225]\n" in source
+    assert "\n  pull_request:\n    branches: [main, recovery/historical-mainline-20261220]\n" in source
     assert "    paths:" not in source  # required gate cannot be skipped by path filters
     assert "ref: ${{ github.event.pull_request.head.sha || github.sha }}" in source
     assert "git rev-parse HEAD" in source

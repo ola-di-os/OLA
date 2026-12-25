@@ -166,6 +166,8 @@ COPY scripts/apply_main_ruleset.py \
      scripts/staging_verify.py \
      scripts/state_continuity_runtime.py \
      scripts/stress_runtime.py \
+     scripts/run_nina_six_process_acceptance.py \
+     scripts/verify_nina_six_process_igor.py \
      scripts/verify_agent_runtime.py \
      scripts/verify_business_invoice.py \
      scripts/verify_decision_report.py \

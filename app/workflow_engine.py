@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import math
+import os
 import re
 import time
 import uuid
@@ -23,6 +24,12 @@ class WorkflowNode:
     tool: str
     task: str
     needs: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class WorkerExecutionResult:
+    output: object
+    metadata: dict
 
 
 def _digest(value):
@@ -80,7 +87,8 @@ class WorkflowEngine:
         self.max_workers = max_workers
         self.deadline_seconds = deadline_seconds
 
-    def run(self, nodes, execute, record=None, *, run_id=None):
+    def run(self, nodes, execute, record=None, *, run_id=None, completion_validator=None,
+            worker_context=None):
         """Execute a previously validated plan; record is a synchronous event sink.
 
         A persistence failure propagates instead of returning COMPLETED.
@@ -93,7 +101,8 @@ class WorkflowEngine:
         record = record or (lambda event: None)
         run_id = run_id or str(uuid.uuid4())
         plan = [dict(id=n.id, tool=n.tool, task=n.task, needs=list(n.needs)) for n in nodes]
-        record({"event": "workflow.planned", "run_id": run_id, "plan_digest": _digest(plan), "nodes": plan})
+        record({"event": "workflow.planned", "run_id": run_id, "plan_digest": _digest(plan),
+                "nodes": plan, "coordinator_pid": os.getpid()})
         pending = {n.id: n for n in nodes}
         results = {}
         failures = {}
@@ -102,9 +111,36 @@ class WorkflowEngine:
         timed_out = False
         def measured_execution(node, deps):
             started = time.perf_counter_ns()
+            expected_context_digest = None
+            if worker_context is not None:
+                expected_context_digest = _digest({
+                    "schema": "ola.worker-request/v1",
+                    "node": {
+                        "id": node.id, "tool": node.tool, "task": node.task,
+                        "needs": list(node.needs),
+                    },
+                    "dependencies": deps,
+                    "workflow_context": worker_context,
+                })
             value = execute(node, deps)
             finished = time.perf_counter_ns()
-            return value, started, finished
+            if isinstance(value, WorkerExecutionResult):
+                metadata = dict(value.metadata)
+                if (expected_context_digest is not None
+                        and metadata.get("worker_context_digest") != expected_context_digest):
+                    raise ValueError("worker context digest mismatch")
+                return value.output, metadata.get("worker_started_ns"), metadata.get("worker_finished_ns"), metadata
+            metadata = {
+                "worker_pid": os.getpid(),
+                "worker_parent_pid": os.getppid(),
+                "execution_boundary": "in_process",
+                "exit_code": 0,
+                "stderr_sha256": hashlib.sha256(b"").hexdigest(),
+                "stderr_excerpt": "",
+            }
+            if expected_context_digest is not None:
+                metadata["worker_context_digest"] = expected_context_digest
+            return value, started, finished, metadata
 
         with ThreadPoolExecutor(max_workers=self.max_workers, thread_name_prefix="ola-nina") as pool:
             while pending or running:
@@ -124,8 +160,20 @@ class WorkflowEngine:
                         if not set(node.needs) <= results.keys():
                             continue
                         deps = {dep: results[dep] for dep in node.needs}
+                        worker_request_digest = None
+                        if worker_context is not None:
+                            worker_request_digest = _digest({
+                                "schema": "ola.worker-request/v1",
+                                "node": {
+                                    "id": node.id, "tool": node.tool, "task": node.task,
+                                    "needs": list(node.needs),
+                                },
+                                "dependencies": deps,
+                                "workflow_context": worker_context,
+                            })
                         record({"event": "task.started", "run_id": run_id, "node_id": node_id,
-                                "input_digest": _digest({"task": node.task, "deps": deps})})
+                                "input_digest": _digest({"task": node.task, "deps": deps}),
+                                "worker_context_digest": worker_request_digest})
                         running[pool.submit(measured_execution, node, deps)] = node
                         del pending[node_id]
                 if not running:
@@ -144,26 +192,56 @@ class WorkflowEngine:
                 for future in done:
                     node = running.pop(future)
                     try:
-                        value, started, finished = future.result()
+                        value, started, finished, metadata = future.result()
                         serialized = json.dumps(value, ensure_ascii=False, sort_keys=True)
                         if len(serialized.encode()) > 8192:
                             raise ValueError("output exceeds policy limit")
                         results[node.id] = value
                         record({"event": "task.completed", "run_id": run_id, "node_id": node.id,
                                 "output_digest": _digest(value), "output": value,
-                                "worker_started_ns": started, "worker_finished_ns": finished})
+                                "worker_started_ns": started, "worker_finished_ns": finished,
+                                **metadata})
                     except Exception as exc:
                         failures[node.id] = type(exc).__name__
-                        record({"event": "task.failed", "run_id": run_id, "node_id": node.id,
-                                "error_class": type(exc).__name__})
+                        diagnostic = getattr(exc, "diagnostics", None)
+                        event = {"event": "task.failed", "run_id": run_id, "node_id": node.id,
+                                 "error_class": type(exc).__name__}
+                        if isinstance(diagnostic, dict):
+                            event.update(diagnostic)
+                        record(event)
         # Python cannot forcibly stop a running worker; the pool waits for
         # in-flight calls to settle before publishing any terminal result.
         # Expired workflows must never schedule dependants or claim VERIFIED.
         if timed_out or time.monotonic() > deadline:
             failures.setdefault("workflow_deadline", "TimeoutError")
+
+        semantic_validation = None
+        if not failures and not pending and completion_validator is not None:
+            try:
+                semantic_validation = completion_validator(dict(results))
+                encoded_validation = json.dumps(
+                    semantic_validation, sort_keys=True, ensure_ascii=False
+                ).encode("utf-8")
+                if not isinstance(semantic_validation, dict) or len(encoded_validation) > 8192:
+                    raise ValueError("semantic validation report exceeds policy")
+                if semantic_validation.get("status") != "PASS":
+                    failures["semantic_validation"] = "SemanticValidationFailed"
+            except Exception as exc:
+                semantic_validation = {
+                    "status": "ERROR",
+                    "error_class": type(exc).__name__,
+                }
+                failures["semantic_validation"] = "SemanticValidatorFailed"
+
         status = "BLOCK" if failures or pending else "COMPLETED_UNVERIFIED"
-        record({"event": "workflow.failed" if status == "BLOCK" else "workflow.completed",
-                "run_id": run_id, "status": status, "completed": sorted(results),
-                "failed": failures, "skipped": sorted(pending)})
+        terminal_event = {
+            "event": "workflow.failed" if status == "BLOCK" else "workflow.completed",
+            "run_id": run_id, "status": status, "completed": sorted(results),
+            "failed": failures, "skipped": sorted(pending),
+        }
+        if semantic_validation is not None:
+            terminal_event["semantic_validation"] = semantic_validation
+        record(terminal_event)
         return {"run_id": run_id, "status": status, "results": results,
-                "failed": failures, "skipped": sorted(pending), "plan_digest": _digest(plan)}
+                "failed": failures, "skipped": sorted(pending), "plan_digest": _digest(plan),
+                "semantic_validation": semantic_validation}

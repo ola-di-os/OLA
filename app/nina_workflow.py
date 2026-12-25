@@ -6,7 +6,7 @@ All executable capabilities are already allowlisted by NINA.
 import json
 
 from .runtime_provenance import runtime_source_commit
-from .workflow_engine import WorkflowEngine, WorkflowPlanError, validate_plan
+from .workflow_engine import WorkflowEngine, WorkflowPlanError, validate_plan, _digest
 
 
 def model_plan(goal, tools, *, independent_only=False):
@@ -69,12 +69,20 @@ def model_plan(goal, tools, *, independent_only=False):
             "provider": response["provider"], "model": response["model"],
             "response_id": response["response_id"],
             "prompt_digest": response.get("prompt_digest"),
+            "route_id": response.get("route_id"),
+            "route_config_digest": response.get("route_config_digest"),
             "attempts": attempt,
         }
     raise WorkflowPlanError(f"planner output invalid after 3 attempts: {rejection}")
 
 
-def execute_registered_node(node, deps):
+def execute_registered_node(node, deps, workflow_context=None):
+    # The complete bounded mission context is passed to every child worker.
+    # Upstream results are separate so they cannot overwrite trusted metadata.
+    context = dict(workflow_context or {})
+    context["upstream_results"] = deps
+    context["node_id"] = node.id
+    context["node_tool"] = node.tool
     if node.tool == "safe_expression":
         from .agent_runtime import _safe_expression
         return _safe_expression(node.task)
@@ -83,19 +91,44 @@ def execute_registered_node(node, deps):
         value = json.dumps(deps, sort_keys=True) if deps else node.task
         return _mcp_tool_call("sha256", {"value": value})
     if node.tool == "llm_agent":
-        from .agent_runtime import _invoke_llm
-        response = _invoke_llm(node.id, node.task, {"upstream_results": deps})
+        from .agent_runtime import _digest, _invoke_llm
+        structured_output = context.get("structured_output", True)
+        if structured_output:
+            from .nina_contracts import (
+                NINA_WORKER_RESPONSE_SCHEMA,
+                NINA_WORKER_RESPONSE_SCHEMA_ID,
+                validate_nina_worker_response,
+            )
+            context["response_schema"] = NINA_WORKER_RESPONSE_SCHEMA
+            context["response_schema_id"] = NINA_WORKER_RESPONSE_SCHEMA_ID
+        response = _invoke_llm(node.id, node.task, context)
         if (not response or response.get("invocation_type") != "real_llm"
                 or not response.get("response_id") or not response.get("output")):
             raise WorkflowPlanError("real subagent execution and response provenance required")
-        return {"output": response["output"], "provider": response["provider"],
-                "model": response["model"], "response_id": response["response_id"]}
+        output = response["output"]
+        result = {
+            "output": validate_nina_worker_response(output) if structured_output else output,
+            "provider": response["provider"],
+            "model": response["model"],
+            "served_model": response.get("served_model") or response["model"],
+            "response_id": response["response_id"],
+            "route_id": response.get("route_id", f"{response['provider']}:{response['model']}:{node.id}"),
+            "route_config_digest": response.get("route_config_digest"),
+            "route_config": response.get("route_config"),
+            "response_schema_id": NINA_WORKER_RESPONSE_SCHEMA_ID if structured_output else None,
+            "raw_output": output,
+            "raw_output_sha256": _digest(output),
+        }
+        return result
     raise WorkflowPlanError("tool not permitted by workflow executor")
 
 
 def run_nina_workflow(*, tenant_id, requester_id, goal, allowed_tools, append,
                       planner=model_plan, executor=execute_registered_node,
-                      fetch_records=None, require_overlap=False, expected_provider=None):
+                      fetch_records=None, require_overlap=False, expected_provider=None,
+                      max_workers=6, worker_timeout_seconds=600,
+                      workflow_deadline_seconds=1800, structured_output=True,
+                      result_validator=None, require_model_digest=False):
     # The route checks NINA policy before calling this service. Defence in depth.
     supported = {"safe_expression", "local_mcp_tool_registry.sha256", "llm_agent"}
     if (not isinstance(allowed_tools, (list, tuple))
@@ -122,17 +155,76 @@ def run_nina_workflow(*, tenant_id, requester_id, goal, allowed_tools, append,
     nodes = validate_plan({"nodes": [
         {"id": n.id, "tool": n.tool, "task": n.task, "needs": list(n.needs)}
         for n in nodes]}, allowed_tools=set(allowed_tools))
+    if not isinstance(structured_output, bool):
+        raise WorkflowPlanError("structured_output must be a boolean")
+    if result_validator is not None and not callable(result_validator):
+        raise WorkflowPlanError("result_validator must be callable")
+    if not isinstance(require_model_digest, bool):
+        raise WorkflowPlanError("require_model_digest must be a boolean")
+    if (not isinstance(max_workers, int) or isinstance(max_workers, bool)
+            or not 1 <= max_workers <= 6):
+        raise WorkflowPlanError("max_workers must be between 1 and 6")
+    if (isinstance(worker_timeout_seconds, bool)
+            or not isinstance(worker_timeout_seconds, (int, float))
+            or not 1 <= worker_timeout_seconds <= 3600):
+        raise WorkflowPlanError("worker_timeout_seconds must be between 1 and 3600")
+    if (isinstance(workflow_deadline_seconds, bool)
+            or not isinstance(workflow_deadline_seconds, (int, float))
+            or not 1 <= workflow_deadline_seconds <= 3600):
+        raise WorkflowPlanError("workflow_deadline_seconds must be between 1 and 3600")
+
+    process_isolated = executor is execute_registered_node
+    workflow_context = None
+    if process_isolated:
+        workflow_context = {
+            "tenant_id": tenant_id,
+            "requester_id": requester_id,
+            "workflow_goal": goal,
+            "allowed_tools": list(allowed_tools),
+            "source_commit": source_commit,
+            "planner_provenance": provenance,
+            "structured_output": structured_output,
+            "mission_plan": [
+                {"id": node.id, "tool": node.tool, "task": node.task,
+                 "needs": list(node.needs)}
+                for node in nodes
+            ],
+            "mission_node_count": len(nodes),
+        }
+        from .worker_process import run_worker_process
+
+        def run_isolated(node, deps):
+            return run_worker_process(
+                node, deps, workflow_context,
+                timeout_seconds=worker_timeout_seconds,
+            )
+
+        actual_executor = run_isolated
+    else:
+        actual_executor = executor
+
     evidence_ids = []
+    worker_context_digest = _digest(workflow_context) if process_isolated else None
 
     def record(event):
         payload = {**event, "requester_id": requester_id, "planner": provenance,
                    "commit": source_commit}
+        if process_isolated and event.get("event") == "workflow.planned":
+            payload["worker_context"] = workflow_context
+            payload["worker_context_digest"] = worker_context_digest
         saved = append(tenant_id, event["event"], payload)
         if not isinstance(saved, dict) or not saved.get("id"):
             raise RuntimeError("evidence write was not confirmed")
         evidence_ids.append(saved["id"])
 
-    result = WorkflowEngine(max_workers=4).run(nodes, executor, record)
+    result = WorkflowEngine(
+        max_workers=max_workers,
+        deadline_seconds=workflow_deadline_seconds,
+    ).run(
+        nodes, actual_executor, record,
+        completion_validator=result_validator,
+        worker_context=workflow_context,
+    )
     from .igor_workflow import verify_dag_records
     igor = {"status": "UNKNOWN", "reason": "independent evidence reader not configured"}
     if fetch_records is not None:
@@ -140,6 +232,10 @@ def run_nina_workflow(*, tenant_id, requester_id, goal, allowed_tools, append,
             fetch_records(tenant_id), tenant_id=tenant_id, run_id=result["run_id"],
             expected_commit=source_commit,
             require_overlap=require_overlap, expected_provider=expected_provider,
+            require_process_isolation=process_isolated,
+            require_worker_schema=structured_output and process_isolated,
+            require_semantic_pass=result_validator is not None,
+            require_model_digest=require_model_digest,
         )
     final_status = result["status"] if igor["status"] in ("VERIFIED", "UNKNOWN") else "BLOCK"
     return {**result, "status": final_status, "tenant_id": tenant_id, "planner": provenance,
