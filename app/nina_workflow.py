@@ -6,7 +6,7 @@ All executable capabilities are already allowlisted by NINA.
 import json
 
 from .runtime_provenance import runtime_source_commit
-from .workflow_engine import WorkflowEngine, WorkflowPlanError, validate_plan
+from .workflow_engine import WorkflowEngine, WorkflowPlanError, validate_plan, _digest
 
 
 def model_plan(goal, tools, *, independent_only=False):
@@ -152,16 +152,6 @@ def run_nina_workflow(*, tenant_id, requester_id, goal, allowed_tools, append,
     nodes = validate_plan({"nodes": [
         {"id": n.id, "tool": n.tool, "task": n.task, "needs": list(n.needs)}
         for n in nodes]}, allowed_tools=set(allowed_tools))
-    evidence_ids = []
-
-    def record(event):
-        payload = {**event, "requester_id": requester_id, "planner": provenance,
-                   "commit": source_commit}
-        saved = append(tenant_id, event["event"], payload)
-        if not isinstance(saved, dict) or not saved.get("id"):
-            raise RuntimeError("evidence write was not confirmed")
-        evidence_ids.append(saved["id"])
-
     if not isinstance(structured_output, bool):
         raise WorkflowPlanError("structured_output must be a boolean")
     if result_validator is not None and not callable(result_validator):
@@ -179,8 +169,8 @@ def run_nina_workflow(*, tenant_id, requester_id, goal, allowed_tools, append,
         raise WorkflowPlanError("workflow_deadline_seconds must be between 1 and 3600")
 
     process_isolated = executor is execute_registered_node
+    workflow_context = None
     if process_isolated:
-        from .worker_process import run_worker_process
         workflow_context = {
             "tenant_id": tenant_id,
             "requester_id": requester_id,
@@ -196,6 +186,7 @@ def run_nina_workflow(*, tenant_id, requester_id, goal, allowed_tools, append,
             ],
             "mission_node_count": len(nodes),
         }
+        from .worker_process import run_worker_process
 
         def run_isolated(node, deps):
             return run_worker_process(
@@ -207,10 +198,28 @@ def run_nina_workflow(*, tenant_id, requester_id, goal, allowed_tools, append,
     else:
         actual_executor = executor
 
+    evidence_ids = []
+    worker_context_digest = _digest(workflow_context) if process_isolated else None
+
+    def record(event):
+        payload = {**event, "requester_id": requester_id, "planner": provenance,
+                   "commit": source_commit}
+        if process_isolated and event.get("event") == "workflow.planned":
+            payload["worker_context"] = workflow_context
+            payload["worker_context_digest"] = worker_context_digest
+        saved = append(tenant_id, event["event"], payload)
+        if not isinstance(saved, dict) or not saved.get("id"):
+            raise RuntimeError("evidence write was not confirmed")
+        evidence_ids.append(saved["id"])
+
     result = WorkflowEngine(
         max_workers=max_workers,
         deadline_seconds=workflow_deadline_seconds,
-    ).run(nodes, actual_executor, record, completion_validator=result_validator)
+    ).run(
+        nodes, actual_executor, record,
+        completion_validator=result_validator,
+        worker_context=workflow_context,
+    )
     from .igor_workflow import verify_dag_records
     igor = {"status": "UNKNOWN", "reason": "independent evidence reader not configured"}
     if fetch_records is not None:
