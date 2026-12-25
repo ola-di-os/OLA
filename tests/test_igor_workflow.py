@@ -176,6 +176,35 @@ def test_igor_blocks_duplicate_or_wrong_parent_worker_pid_after_chain_rehash():
     assert report["status"] == "BLOCK"
 
 
+def test_igor_binds_provider_to_immutable_workflow_policy():
+    import json
+    evidence, _coordinator = process_proof()
+
+    events = [json.loads(row["payload_json"]) for row in evidence]
+    completed = next(event for event in events if event["event"] == "task.completed")
+    completed["output"]["provider"] = "openai"
+    from app.workflow_engine import _digest
+    completed["output_digest"] = _digest(completed["output"])
+    report = verify_dag_records(
+        process_rehash(events), tenant_id="tenant", run_id="process-run",
+        expected_commit="expected", require_process_isolation=True,
+        expected_worker_count=6,
+    )
+    assert report["status"] == "BLOCK"
+    assert "provider" in report["reason"].lower()
+
+    events = [json.loads(row["payload_json"]) for row in evidence]
+    for event in events:
+        event["expected_provider"] = "openai"
+    report = verify_dag_records(
+        process_rehash(events), tenant_id="tenant", run_id="process-run",
+        expected_commit="expected", require_process_isolation=True,
+        expected_worker_count=6,
+    )
+    assert report["status"] == "BLOCK"
+    assert "provider" in report["reason"].lower()
+
+
 def test_igor_recomputes_response_digest_even_after_outer_chain_is_rehashed():
     events = [json.loads(row["payload_json"]) for row in process_proof()[0]]
     completed = next(event for event in events if event["event"] == "task.completed")
