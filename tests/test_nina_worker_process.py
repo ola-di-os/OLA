@@ -6,6 +6,7 @@ import pytest
 
 from app.nina_workflow import run_nina_workflow, model_plan
 from app.workflow_engine import WorkflowPlanError, validate_plan, _digest
+from app.worker_process import _safe_excerpt
 from app.agent_runtime import _invoke_llm
 
 
@@ -204,3 +205,43 @@ def test_failed_worker_persists_bounded_diagnostics_instead_of_generic_error(mon
     assert failed[0]["worker_parent_pid"] == os.getpid()
     assert failed[0]["stderr_sha256"]
     assert len(failed[0].get("stderr_excerpt", "")) <= 2048
+
+
+def test_worker_stderr_redacts_provider_secrets_and_sensitive_mission_context():
+    import json
+
+    api_key = "sk-test-secret-value-1234567890"
+    bearer = "eyJhbGciOiJIUzI1NiJ9.secret.payload"
+    prompt = "Customer incident INC-78431: private payment gateway credentials"
+    tenant_id = "tenant-private-123456789"
+    context = {
+        "node": {"task": prompt},
+        "workflow_context": {
+            "workflow_goal": "Investigate confidential settlement incidents.",
+            "tenant_id": tenant_id,
+        },
+    }
+    env = {
+        "OPENAI_API_KEY": api_key,
+        "OLA_WORKER_REDACTED_CONTEXT_JSON": json.dumps(context),
+    }
+    stderr = (
+        f"Authorization: Bearer {bearer}; key={api_key}; task={prompt}; tenant={tenant_id}"
+    ).encode()
+    excerpt = _safe_excerpt(stderr, env)
+
+    assert api_key not in excerpt
+    assert bearer not in excerpt
+    assert prompt not in excerpt
+    assert tenant_id not in excerpt
+    assert "[REDACTED]" in excerpt
+
+
+def test_bearer_redaction_handles_whitespace_and_header_case():
+    env = {}
+    excerpt = _safe_excerpt(
+        b"authorization:   Bearer abcdefghijklmnopqrstuvwxyz.123456",
+        env,
+    )
+    assert "abcdefghijklmnopqrstuvwxyz" not in excerpt
+    assert "[REDACTED]" in excerpt
