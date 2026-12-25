@@ -111,12 +111,26 @@ class WorkflowEngine:
         timed_out = False
         def measured_execution(node, deps):
             started = time.perf_counter_ns()
+            expected_context_digest = None
+            if worker_context is not None:
+                expected_context_digest = _digest({
+                    "schema": "ola.worker-request/v1",
+                    "node": {
+                        "id": node.id, "tool": node.tool, "task": node.task,
+                        "needs": list(node.needs),
+                    },
+                    "dependencies": deps,
+                    "workflow_context": worker_context,
+                })
             value = execute(node, deps)
             finished = time.perf_counter_ns()
             if isinstance(value, WorkerExecutionResult):
                 metadata = dict(value.metadata)
+                if (expected_context_digest is not None
+                        and metadata.get("worker_context_digest") != expected_context_digest):
+                    raise ValueError("worker context digest mismatch")
                 return value.output, metadata.get("worker_started_ns"), metadata.get("worker_finished_ns"), metadata
-            return value, started, finished, {
+            metadata = {
                 "worker_pid": os.getpid(),
                 "worker_parent_pid": os.getppid(),
                 "execution_boundary": "in_process",
@@ -124,6 +138,9 @@ class WorkflowEngine:
                 "stderr_sha256": hashlib.sha256(b"").hexdigest(),
                 "stderr_excerpt": "",
             }
+            if expected_context_digest is not None:
+                metadata["worker_context_digest"] = expected_context_digest
+            return value, started, finished, metadata
 
         with ThreadPoolExecutor(max_workers=self.max_workers, thread_name_prefix="ola-nina") as pool:
             while pending or running:
