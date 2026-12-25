@@ -79,6 +79,30 @@ def _safe_excerpt(raw: bytes, environ: dict[str, str]) -> str:
         if any(marker in key.upper() for marker in ("KEY", "TOKEN", "SECRET", "PASSWORD"))
         and isinstance(value, str) and len(value) >= 8
     }
+    context_json = environ.get("OLA_WORKER_REDACTED_CONTEXT_JSON")
+    if isinstance(context_json, str):
+        try:
+            context = json.loads(context_json)
+        except (TypeError, ValueError):
+            context = None
+
+        def collect_sensitive_strings(value, key=None):
+            sensitive_keys = {
+                "task", "workflow_goal", "requester_id", "tenant_id",
+                "prompt", "previous_output", "dependencies", "mission_plan",
+            }
+            if isinstance(value, str):
+                if key in sensitive_keys or len(value) >= 32:
+                    secrets.add(value)
+            elif isinstance(value, dict):
+                for child_key, child_value in value.items():
+                    collect_sensitive_strings(child_value, child_key)
+            elif isinstance(value, list):
+                for child_value in value:
+                    collect_sensitive_strings(child_value, key)
+
+        if context is not None:
+            collect_sensitive_strings(context)
     for secret in sorted(secrets, key=len, reverse=True):
         text = text.replace(secret, "[REDACTED]")
     text = re.sub(r"(?i)(bearer\s+)[A-Za-z0-9._~+/-]+=*", r"\1[REDACTED]", text)
@@ -174,6 +198,10 @@ def run_worker_process(
         raise ValueError("worker request exceeds the bounded context size")
 
     env = _child_environment()
+    diagnostic_env = {
+        **env,
+        "OLA_WORKER_REDACTED_CONTEXT_JSON": request_bytes.decode("utf-8"),
+    }
     command = [sys.executable, "-m", "app.worker_process", "--child"]
     creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if os.name == "nt" else 0
     started_parent_ns = time.perf_counter_ns()
@@ -202,7 +230,7 @@ def run_worker_process(
             worker_finished_ns=finished,
             exit_code=None,
             stderr=b"",
-            environ=env,
+            environ=diagnostic_env,
         )) from None
 
     try:
@@ -224,7 +252,7 @@ def run_worker_process(
             worker_finished_ns=finished_parent_ns,
             exit_code=process.returncode,
             stderr=stderr,
-            environ=env,
+            environ=diagnostic_env,
         )) from None
 
     finished_parent_ns = time.perf_counter_ns()
@@ -239,7 +267,7 @@ def run_worker_process(
             worker_finished_ns=finished_parent_ns,
             exit_code=process.returncode,
             stderr=stderr,
-            environ=env,
+            environ=diagnostic_env,
         ))
 
     try:
@@ -255,7 +283,7 @@ def run_worker_process(
             worker_finished_ns=finished_parent_ns,
             exit_code=process.returncode,
             stderr=stderr,
-            environ=env,
+            environ=diagnostic_env,
         )) from None
 
     if not isinstance(envelope, dict):
@@ -269,7 +297,7 @@ def run_worker_process(
             worker_finished_ns=finished_parent_ns,
             exit_code=process.returncode,
             stderr=stderr,
-            environ=env,
+            environ=diagnostic_env,
         ))
 
     worker_pid = envelope.get("worker_pid")
@@ -287,7 +315,7 @@ def run_worker_process(
             worker_finished_ns=finished_parent_ns,
             exit_code=process.returncode,
             stderr=stderr,
-            environ=env,
+            environ=diagnostic_env,
         ))
 
     if (
@@ -309,7 +337,7 @@ def run_worker_process(
             worker_finished_ns=finished_parent_ns,
             exit_code=process.returncode,
             stderr=stderr,
-            environ=env,
+            environ=diagnostic_env,
         ))
 
     if process.returncode != 0 or envelope.get("status") != "completed":
@@ -326,7 +354,7 @@ def run_worker_process(
             worker_finished_ns=worker_finished_ns,
             exit_code=process.returncode,
             stderr=stderr,
-            environ=env,
+            environ=diagnostic_env,
         )
         raise WorkerProcessError(diag)
 
@@ -348,7 +376,7 @@ def run_worker_process(
             worker_finished_ns=worker_finished_ns,
             exit_code=process.returncode,
             stderr=stderr,
-            environ=env,
+            environ=diagnostic_env,
         ))
 
     from .workflow_engine import WorkerExecutionResult
