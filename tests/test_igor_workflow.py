@@ -493,3 +493,37 @@ def test_igor_blocks_missing_ollama_model_digest_at_six_worker_gate():
     )
     assert report["status"] == "BLOCK"
     assert "model digest" in report["reason"]
+
+
+def test_igor_blocks_remote_ollama_nonstandard_https_port_even_after_rehash():
+    events = _process_isolated_six_events()
+    for event in events:
+        if event.get("event") != "task.completed":
+            continue
+        output = event["output"]
+        route = output["route_config"]
+        route["endpoint"] = {
+            "scheme": "https",
+            "host": "ollama.example",
+            "port": 11434,
+            "path": "",
+        }
+        route["endpoint_policy"] = {
+            "kind": "ollama-loopback-or-https-allowlist",
+            "allowed_hosts": ["ollama.example"],
+        }
+        route["route_config_digest"] = _hash(route) if False else route.get("route_config_digest")
+        # Route manifest digest is the digest of the route object itself.
+        route_digest = _hash({
+            key: value for key, value in route.items()
+        })
+        output["route_config_digest"] = route_digest
+    report = check(
+        _refresh_output_and_chain(events),
+        require_overlap=True,
+        require_process_isolation=True,
+        require_worker_schema=True,
+        require_semantic_pass=True,
+    )
+    assert report["status"] == "BLOCK", report
+    assert "endpoint policy" in report["reason"]
