@@ -165,6 +165,36 @@ def test_planner_receives_provider_neutral_strict_json_schema(monkeypatch):
     assert schema["properties"]["nodes"]["items"]["properties"]["needs"]["maxItems"] == 0
 
 
+@pytest.mark.parametrize(
+    "configured,expected",
+    [("ollama", "openai"), ("provider-typo", "provider-typo"), ("deterministic", None)],
+)
+def test_nina_rejects_invalid_or_mismatched_provider_before_worker_execution(
+    monkeypatch, configured, expected
+):
+    from app.nina_workflow import run_nina_workflow
+    from app.workflow_engine import validate_plan
+
+    monkeypatch.setenv("OLA_LLM_PROVIDER", configured)
+    nodes = validate_plan({"nodes": [
+        {"id": "worker", "tool": "llm_agent", "task": "assess TLS", "needs": []},
+    ]}, allowed_tools={"llm_agent"})
+    writes = []
+    with pytest.raises(WorkflowPlanError):
+        run_nina_workflow(
+            tenant_id="tenant",
+            requester_id="requester",
+            goal="assess TLS",
+            allowed_tools=["llm_agent"],
+            expected_provider=expected,
+            append=lambda tenant, kind, payload: writes.append((kind, payload)) or {"id": "x"},
+            planner=lambda _goal, _tools: (
+                nodes, {"provider": "fixture", "model": "fixture", "response_id": "plan"},
+            ),
+        )
+    assert writes == []
+
+
 def test_end_to_end_workflow_service_records_every_step():
     nodes = validate_plan({"nodes": [
         {"id": "first", "tool": "safe_expression", "task": "2+3", "needs": []},
