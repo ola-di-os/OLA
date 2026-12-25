@@ -316,6 +316,7 @@ def _invoke_llm(agent, task, context):
         return {
             "provider": "openai",
             "model": model,
+            "served_model": body.get("model") or model,
             "invocation_type": "real_llm",
             "prompt_digest": _digest(prompt),
             "output": output,
@@ -421,6 +422,7 @@ def _invoke_llm(agent, task, context):
         return {
             "provider": "ollama",
             "model": model,
+            "served_model": body.get("model") or model,
             "invocation_type": "real_llm",
             "prompt_digest": _digest(prompt),
             "output": output,
