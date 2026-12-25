@@ -81,7 +81,7 @@ def _safe_excerpt(raw: bytes, environ: dict[str, str]) -> str:
     }
     for secret in sorted(secrets, key=len, reverse=True):
         text = text.replace(secret, "[REDACTED]")
-    text = re.sub(r"(?i)(bearer\\s+)[A-Za-z0-9._~+/-]+=*", r"\\1[REDACTED]", text)
+    text = re.sub(r"(?i)(bearer\s+)[A-Za-z0-9._~+/-]+=*", r"\1[REDACTED]", text)
     text = re.sub(r"(?i)sk-[A-Za-z0-9_-]{12,}", "[REDACTED]", text)
     text = re.sub(r"(?i)rk-[A-Za-z0-9_-]{12,}", "[REDACTED]", text)
     return text[-MAX_STDERR_EXCERPT:]
