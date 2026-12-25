@@ -357,6 +357,8 @@ def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
                                         )
                                     )
                                 )
+                        if provider_name == "ollama" and served_model != model_name:
+                            return _result("BLOCK", "Ollama served model differs from pinned route model")
                         if (
                             route_config.get("schema") != "ola.model-routes/v1"
                             or set(route_config) != {
