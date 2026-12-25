@@ -512,7 +512,6 @@ def test_igor_blocks_remote_ollama_nonstandard_https_port_even_after_rehash():
             "kind": "ollama-loopback-or-https-allowlist",
             "allowed_hosts": ["ollama.example"],
         }
-        route["route_config_digest"] = _hash(route) if False else route.get("route_config_digest")
         # Route manifest digest is the digest of the route object itself.
         route_digest = _hash({
             key: value for key, value in route.items()
