@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import ipaddress
 import json
 import math
 import os
@@ -143,6 +144,45 @@ def resolve_model_route(agent: str, *, invoice_task: bool = False,
         or parsed_endpoint.fragment
     ):
         raise ValueError("model provider endpoint identity is invalid")
+    if provider == "openai":
+        allowed_hosts = sorted({
+            item.strip().lower().rstrip(".")
+            for item in env.get("OLA_LLM_ALLOWED_HOSTS", "api.openai.com").split(",")
+            if item.strip()
+        })
+        if (
+            parsed_endpoint.scheme.lower() != "https"
+            or hostname not in allowed_hosts
+            or port not in {None, 443}
+        ):
+            raise ValueError("OpenAI endpoint must use HTTPS on an allowlisted host and port 443")
+        endpoint_policy = {
+            "kind": "https-host-allowlist",
+            "allowed_hosts": allowed_hosts,
+        }
+    else:
+        allowed_hosts = sorted({
+            item.strip().lower().rstrip(".")
+            for item in env.get("OLA_OLLAMA_ALLOWED_HOSTS", "").split(",")
+            if item.strip()
+        })
+        try:
+            loopback = ipaddress.ip_address(hostname).is_loopback
+        except ValueError:
+            loopback = hostname == "localhost"
+        if parsed_endpoint.scheme.lower() == "http" and not loopback:
+            raise ValueError("Ollama HTTP endpoint must be loopback")
+        if (
+            parsed_endpoint.scheme.lower() == "https"
+            and not loopback
+            and hostname not in allowed_hosts
+        ):
+            raise ValueError("Ollama HTTPS endpoint must be allowlisted")
+        endpoint_policy = {
+            "kind": "ollama-loopback-or-https-allowlist",
+            "allowed_hosts": allowed_hosts,
+        }
+
     endpoint_identity = {
         "scheme": parsed_endpoint.scheme.lower(),
         "host": hostname,
@@ -158,6 +198,7 @@ def resolve_model_route(agent: str, *, invoice_task: bool = False,
         "num_predict": num_predict,
         "num_ctx": num_ctx,
         "endpoint": endpoint_identity,
+        "endpoint_policy": endpoint_policy,
     }
     encoded = json.dumps(
         material, sort_keys=True, ensure_ascii=False, separators=(",", ":")
