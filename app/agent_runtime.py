@@ -120,7 +120,7 @@ _INVOICE_EXTRACTION_JSON_SCHEMA = {
 }
 
 
-def _llm_timeout(provider, *, invoice_task=False):
+def _llm_timeout(provider, *, invoice_task=False, configured=None):
     """Return bounded connect/read/write/pool timeouts for a real provider call.
 
     The configured timeout is the response-read budget. Connection setup and
@@ -136,7 +136,7 @@ def _llm_timeout(provider, *, invoice_task=False):
     default = 180 if normalized_provider == "ollama" and invoice_task else (
         120 if normalized_provider == "ollama" else 60
     )
-    raw = os.getenv("OLA_LLM_TIMEOUT", str(default))
+    raw = os.getenv("OLA_LLM_TIMEOUT", str(default)) if configured is None else configured
     try:
         configured = float(raw)
     except (TypeError, ValueError):
@@ -226,13 +226,20 @@ def _mcp_tool_call(name, arguments):
 
 def _invoke_llm(agent, task, context):
     """Invoke the configured real LLM provider; fail closed when required but unavailable."""
-    provider = os.getenv("OLA_LLM_PROVIDER", "openai").strip().lower()
     mode = os.getenv("OLA_LLM_MODE", "deterministic").strip().lower()
     if mode == "deterministic":
         return None
     if mode != "required":
         raise RuntimeError("OLA_LLM_MODE must be deterministic or required")
     invoice_task = agent == "codeact" and context.get("service_id") == "invoice.verify"
+    from .model_router import resolve_model_route
+    route = resolve_model_route(agent, invoice_task=invoice_task)
+    provider = route.provider
+    model = route.model
+    response_schema = context.get("response_schema")
+    if response_schema is not None:
+        if not isinstance(response_schema, dict) or len(canonical_json(response_schema).encode("utf-8")) > 16_384:
+            raise ValueError("response schema must be a bounded JSON object")
     prompt_payload = {"agent": agent, "task": task, "context": context}
     if provider == "ollama" and invoice_task:
         prompt_payload["structured_output_schema"] = _INVOICE_EXTRACTION_JSON_SCHEMA
@@ -249,7 +256,6 @@ def _invoke_llm(agent, task, context):
             if mode == "required":
                 raise RuntimeError("OLA_LLM_MODE=required but OPENAI_API_KEY is missing")
             return None
-        model = os.getenv("OLA_LLM_MODEL", "").strip()
         if not model:
             raise RuntimeError("OLA_LLM_MODEL must be explicitly configured when LLM mode is required")
         base_url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
@@ -277,11 +283,21 @@ def _invoke_llm(agent, task, context):
                 {"role": "user", "content": prompt},
             ],
         }
+        if response_schema is not None:
+            payload["text"] = {
+                "format": {
+                    "type": "json_schema",
+                    "name": "ola_nina_worker_response",
+                    "strict": True,
+                    "schema": response_schema,
+                }
+            }
         response = httpx.post(
             endpoint,
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
             json=payload,
-            timeout=_llm_timeout(provider, invoice_task=invoice_task),
+            timeout=_llm_timeout(provider, invoice_task=invoice_task,
+                                 configured=route.timeout_seconds),
             follow_redirects=False,
             trust_env=False,
         )
@@ -305,36 +321,23 @@ def _invoke_llm(agent, task, context):
             "output": output,
             "response_id": body.get("id"),
             "response_id_kind": "provider_response_id",
+            "route_id": route.route_id,
+            "route_config_digest": route.route_config_digest,
         }
 
     if provider == "ollama":
-        model = os.getenv("OLA_LLM_MODEL", os.getenv("OLLAMA_MODEL", "qwen2.5:0.5b-instruct"))
         base_url = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").strip().rstrip("/")
         base_url = _validate_ollama_base_url(base_url)
         options = {"temperature": 0}
         if invoice_task:
-            context_size = os.getenv("OLA_OLLAMA_NUM_CTX", "4096")
-            if (
-                not context_size.isascii()
-                or not context_size.isdecimal()
-                or not 2048 <= int(context_size) <= 32768
-            ):
-                raise ValueError("OLA_OLLAMA_NUM_CTX must be an integer from 2048 to 32768")
-            token_budget = os.getenv("OLA_OLLAMA_NUM_PREDICT", "1024")
-            if (
-                not token_budget.isascii()
-                or not token_budget.isdecimal()
-                or not 128 <= int(token_budget) <= 2048
-            ):
-                raise ValueError("OLA_OLLAMA_NUM_PREDICT must be an integer from 128 to 2048 for invoice.verify")
-            options["num_ctx"] = int(context_size)
-            options["num_predict"] = int(token_budget)
+            context_size = route.num_ctx if route.num_ctx is not None else int(os.getenv("OLA_OLLAMA_NUM_CTX", "4096"))
+            token_budget = route.num_predict if route.num_predict is not None else int(os.getenv("OLA_OLLAMA_NUM_PREDICT", "1024"))
+            options["num_ctx"] = context_size
+            options["num_predict"] = token_budget
         else:
-            token_budget = os.getenv("OLA_OLLAMA_NUM_PREDICT")
+            token_budget = route.num_predict
             if token_budget is not None:
-                if not token_budget.isascii() or not token_budget.isdecimal() or not 1 <= int(token_budget) <= 512:
-                    raise ValueError("OLA_OLLAMA_NUM_PREDICT must be an integer from 1 to 512")
-                options["num_predict"] = int(token_budget)
+                options["num_predict"] = token_budget
         payload = {
             "model": model,
             "messages": [
@@ -385,11 +388,14 @@ def _invoke_llm(agent, task, context):
             options["num_predict"] = max(options.get("num_predict", 0), 256)
         elif invoice_task:
             payload["format"] = _INVOICE_EXTRACTION_JSON_SCHEMA
+        elif response_schema is not None:
+            payload["format"] = response_schema
         response = httpx.post(
             f"{base_url}/api/chat",
             headers={"Content-Type": "application/json"},
             json=payload,
-            timeout=_llm_timeout(provider, invoice_task=invoice_task),
+            timeout=_llm_timeout(provider, invoice_task=invoice_task,
+                                 configured=route.timeout_seconds),
             follow_redirects=False,
             trust_env=False,
         )
@@ -422,6 +428,8 @@ def _invoke_llm(agent, task, context):
             "total_duration_ns": body.get("total_duration"),
             "prompt_eval_count": body.get("prompt_eval_count"),
             "eval_count": body.get("eval_count"),
+            "route_id": route.route_id,
+            "route_config_digest": route.route_config_digest,
         }
 
     if mode == "required":
