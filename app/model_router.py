@@ -142,8 +142,10 @@ def resolve_model_route(agent: str, *, invoice_task: bool = False,
     else:
         if "num_predict" in config or "num_ctx" in config:
             raise ValueError("num_predict and num_ctx are only valid for Ollama routes")
+        default_output_tokens = 2048 if invoice_task else 512
         raw_output_tokens = config.get(
-            "max_output_tokens", env.get("OLA_LLM_MAX_OUTPUT_TOKENS")
+            "max_output_tokens",
+            env.get("OLA_LLM_MAX_OUTPUT_TOKENS", str(default_output_tokens)),
         )
         if raw_output_tokens is not None:
             if isinstance(raw_output_tokens, str) and raw_output_tokens.isascii() and raw_output_tokens.isdecimal():
