@@ -162,7 +162,7 @@ def _independent_semantic_assertions(node_id, output):
 def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
                        require_overlap=False, expected_provider=None,
                        require_process_isolation=False, require_worker_schema=False,
-                       require_semantic_pass=False):
+                       require_semantic_pass=False, require_model_digest=False):
     if not records:
         return _result("UNKNOWN", "no tenant evidence")
     try:
@@ -308,6 +308,7 @@ def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
                             return _result("BLOCK", "model route manifest digest mismatch")
                         endpoint = route_config.get("endpoint")
                         endpoint_policy = route_config.get("endpoint_policy")
+                        model_digest = route_config.get("model_digest")
                         timeout_value = route_config.get("timeout_seconds")
                         num_predict = route_config.get("num_predict")
                         num_ctx = route_config.get("num_ctx")
@@ -361,11 +362,19 @@ def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
                             or set(route_config) != {
                                 "schema", "agent", "provider", "model", "timeout_seconds",
                                 "num_predict", "num_ctx", "endpoint", "endpoint_policy",
+                                "model_digest",
                             }
                             or route_config.get("agent") != nid
                             or route_config.get("provider") != provider_name
                             or provider_name not in {"openai", "ollama"}
                             or route_config.get("model") != model_name
+                            or (model_digest is not None and (
+                                not isinstance(model_digest, str)
+                                or not re.fullmatch(r"sha256:[0-9a-f]{64}", model_digest)
+                            ))
+                            or (require_model_digest and (
+                                provider_name != "ollama" or model_digest is None
+                            ))
                             or not isinstance(timeout_value, (int, float))
                             or isinstance(timeout_value, bool)
                             or not 1 <= timeout_value <= 900
