@@ -81,14 +81,47 @@ def check(records, **kwargs):
 
 
 def six_semantic_proof(*, include_semantic=True):
-    ids = [
-        "tls_certificate_expiry",
-        "tls_protocol_posture",
-        "tls_missing_evidence",
-        "backup_failure_domain",
-        "backup_restore_test",
-        "backup_rpo_rto",
-    ]
+    from app.nina_acceptance import validate_six_worker_semantics
+
+    facts = {
+        "tls_certificate_expiry": (
+            "The certificate expires on 2027-01-15, exactly 21 days remain. "
+            "It is not expired today. Auto renewal is not confirmed.",
+            "A missed renewal could cause a service outage.",
+            "CONDITIONAL",
+        ),
+        "tls_protocol_posture": (
+            "TLS 1.2 and TLS 1.3 are enabled. TLS 1.0 and TLS 1.1 are disabled. "
+            "HTTP redirects to HTTPS. HSTS max-age is 31536000 and includeSubDomains is enabled.",
+            "Cipher-suite strength is not inferred.",
+            "PASS",
+        ),
+        "tls_missing_evidence": (
+            "Cipher suites, certificate chain validation and OCSP, key rotation, "
+            "mutual TLS (mTLS), and external TLS scan are unverified.",
+            "Missing evidence is not proof of failure.",
+            "UNKNOWN",
+        ),
+        "backup_failure_domain": (
+            "Production and all snapshots share the same cloud account and the same region. "
+            "Immutable, offline and cross-region copies are not evidenced.",
+            "Account or region compromise creates a shared failure domain.",
+            "FAIL",
+        ),
+        "backup_restore_test": (
+            "Retention is 14 days. The last restore test was 120 days ago and restored one file only. "
+            "Full system recovery is not demonstrated.",
+            "The one-file test does not show full-system recoverability.",
+            "FAIL",
+        ),
+        "backup_rpo_rto": (
+            "Neither RPO 24 hours nor RTO 4 hours is demonstrated. A measured full-system "
+            "restore duration is required before either objective can be verified.",
+            "The 120-day-old one-file restore does not prove either target.",
+            "FAIL",
+        ),
+    }
+    ids = list(facts)
     nodes = validate_plan({"nodes": [
         {"id": node_id, "tool": "llm_agent", "task": f"Assess {node_id}", "needs": []}
         for node_id in ids
@@ -112,11 +145,12 @@ def six_semantic_proof(*, include_semantic=True):
     def execute(node, _deps):
         import hashlib
         barrier.wait()
+        fact, risk, decision = facts[node.id]
         worker_response = {
-            "decision": "CONDITIONAL" if node.id == "tls_certificate_expiry" else "FAIL",
-            "findings": [{"severity": "HIGH", "fact": f"Evidence for {node.id}", "risk": "Material control risk."}],
-            "unknowns": ["An external fact is not independently established."],
-            "recommendations": ["Perform the required independent validation."],
+            "decision": decision,
+            "findings": [{"severity": "HIGH", "fact": fact, "risk": risk}],
+            "unknowns": ["External evidence not included in this verifier fixture."],
+            "recommendations": ["Perform the explicitly identified verification action."],
         }
         digest = hashlib.sha256(node.id.encode()).hexdigest()
         return {
@@ -128,24 +162,6 @@ def six_semantic_proof(*, include_semantic=True):
             "route_config_digest": digest,
             "raw_output_sha256": digest,
             "response_schema_id": "ola.nina-worker-response/v1",
-        }
-
-    def semantic(results):
-        checks = {
-            node_id: {
-                "status": "PASS",
-                "decision": results[node_id]["output"]["decision"],
-                "assertions": {"fixed_control_assertion": True},
-            }
-            for node_id in ids
-        }
-        return {
-            "status": "PASS",
-            "schema_id": "ola.nina-six-worker-semantics/v1",
-            "worker_count": 6,
-            "passed_count": 6,
-            "failed_count": 0,
-            "checks": checks,
         }
 
     events = []
@@ -168,7 +184,9 @@ def six_semantic_proof(*, include_semantic=True):
         record,
         run_id="run1",
         worker_context=worker_context,
-        completion_validator=semantic if include_semantic else None,
+        completion_validator=(
+            validate_six_worker_semantics if include_semantic else None
+        ),
     )
     return rehash(events)
 
