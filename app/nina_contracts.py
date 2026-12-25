@@ -24,7 +24,47 @@ class NinaWorkerResponse(BaseModel):
     recommendations: list[str] = Field(max_length=32)
 
 
-NINA_WORKER_RESPONSE_SCHEMA = NinaWorkerResponse.model_json_schema()
+# Keep the wire contract in the portable JSON Schema subset shared by OpenAI
+# Responses and Ollama. Pydantic independently enforces the same fields/types
+# after the provider response is received; no $ref/$defs expansion is required.
+NINA_WORKER_RESPONSE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "decision": {
+            "type": "string",
+            "enum": ["PASS", "CONDITIONAL", "FAIL", "UNKNOWN"],
+        },
+        "findings": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "severity": {
+                        "type": "string",
+                        "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"],
+                    },
+                    "fact": {"type": "string", "minLength": 1, "maxLength": 2000},
+                    "risk": {"type": "string", "minLength": 1, "maxLength": 2000},
+                },
+                "required": ["severity", "fact", "risk"],
+                "additionalProperties": False,
+            },
+        },
+        "unknowns": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {"type": "string"},
+        },
+        "recommendations": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {"type": "string"},
+        },
+    },
+    "required": ["decision", "findings", "unknowns", "recommendations"],
+    "additionalProperties": False,
+}
 NINA_WORKER_RESPONSE_SCHEMA_ID = "ola.nina-worker-response/v1"
 
 
