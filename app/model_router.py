@@ -124,21 +124,29 @@ def resolve_model_route(agent: str, *, invoice_task: bool = False,
     if provider == "ollama":
         if "max_output_tokens" in config:
             raise ValueError("max_output_tokens is only valid for OpenAI routes")
-        raw_predict = config.get("num_predict", env.get("OLA_OLLAMA_NUM_PREDICT"))
-        if raw_predict is not None:
-            if isinstance(raw_predict, str) and raw_predict.isascii() and raw_predict.isdecimal():
-                raw_predict = int(raw_predict)
-            upper = 2048 if invoice_task else 512
-            lower = 128 if invoice_task else 1
-            num_predict = _bounded_int(raw_predict, "OLA_OLLAMA_NUM_PREDICT",
-                                       minimum=lower, maximum=upper)
+        default_predict = 2048 if invoice_task else 512
+        raw_predict = config.get(
+            "num_predict",
+            env.get("OLA_OLLAMA_NUM_PREDICT", str(default_predict)),
+        )
+        if raw_predict is None:
+            raise ValueError("OLA_OLLAMA_NUM_PREDICT cannot be null")
+        if isinstance(raw_predict, str) and raw_predict.isascii() and raw_predict.isdecimal():
+            raw_predict = int(raw_predict)
+        upper = 2048 if invoice_task else 512
+        lower = 128 if invoice_task else 1
+        num_predict = _bounded_int(raw_predict, "OLA_OLLAMA_NUM_PREDICT",
+                                   minimum=lower, maximum=upper)
 
-        raw_ctx = config.get("num_ctx", env.get("OLA_OLLAMA_NUM_CTX"))
-        if raw_ctx is not None:
-            if isinstance(raw_ctx, str) and raw_ctx.isascii() and raw_ctx.isdecimal():
-                raw_ctx = int(raw_ctx)
-            num_ctx = _bounded_int(raw_ctx, "OLA_OLLAMA_NUM_CTX",
-                                   minimum=2048, maximum=32768)
+        raw_ctx = config.get(
+            "num_ctx", env.get("OLA_OLLAMA_NUM_CTX", "4096")
+        )
+        if raw_ctx is None:
+            raise ValueError("OLA_OLLAMA_NUM_CTX cannot be null")
+        if isinstance(raw_ctx, str) and raw_ctx.isascii() and raw_ctx.isdecimal():
+            raw_ctx = int(raw_ctx)
+        num_ctx = _bounded_int(raw_ctx, "OLA_OLLAMA_NUM_CTX",
+                               minimum=2048, maximum=32768)
     else:
         if "num_predict" in config or "num_ctx" in config:
             raise ValueError("num_predict and num_ctx are only valid for Ollama routes")
@@ -147,13 +155,14 @@ def resolve_model_route(agent: str, *, invoice_task: bool = False,
             "max_output_tokens",
             env.get("OLA_LLM_MAX_OUTPUT_TOKENS", str(default_output_tokens)),
         )
-        if raw_output_tokens is not None:
-            if isinstance(raw_output_tokens, str) and raw_output_tokens.isascii() and raw_output_tokens.isdecimal():
-                raw_output_tokens = int(raw_output_tokens)
-            max_output_tokens = _bounded_int(
-                raw_output_tokens, "OLA_LLM_MAX_OUTPUT_TOKENS",
-                minimum=1, maximum=8192,
-            )
+        if raw_output_tokens is None:
+            raise ValueError("OLA_LLM_MAX_OUTPUT_TOKENS cannot be null")
+        if isinstance(raw_output_tokens, str) and raw_output_tokens.isascii() and raw_output_tokens.isdecimal():
+            raw_output_tokens = int(raw_output_tokens)
+        max_output_tokens = _bounded_int(
+            raw_output_tokens, "OLA_LLM_MAX_OUTPUT_TOKENS",
+            minimum=1, maximum=8192,
+        )
 
     endpoint = (
         env.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
