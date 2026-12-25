@@ -31,6 +31,7 @@ def test_workflow_endpoint_is_disabled_by_default(monkeypatch):
 
 
 def test_workflow_endpoint_runs_real_route_with_local_provider_and_process_workers(monkeypatch):
+    import json
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from threading import Lock, Thread
 
