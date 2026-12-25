@@ -363,8 +363,8 @@ def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
                             route_config.get("schema") != "ola.model-routes/v1"
                             or set(route_config) != {
                                 "schema", "agent", "provider", "model", "timeout_seconds",
-                                "num_predict", "num_ctx", "endpoint", "endpoint_policy",
-                                "model_digest",
+                                "num_predict", "num_ctx", "max_output_tokens",
+                                "endpoint", "endpoint_policy", "model_digest",
                             }
                             or route_config.get("agent") != nid
                             or route_config.get("provider") != provider_name
@@ -387,6 +387,20 @@ def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
                             or (num_ctx is not None and (
                                 not isinstance(num_ctx, int) or isinstance(num_ctx, bool)
                                 or not 2048 <= num_ctx <= 32768
+                            ))
+                            or (provider_name == "ollama" and (
+                                route_config.get("max_output_tokens") is not None
+                            ))
+                            or (provider_name == "openai" and (
+                                num_predict is not None or num_ctx is not None
+                                or (
+                                    route_config.get("max_output_tokens") is not None
+                                    and (
+                                        not isinstance(route_config.get("max_output_tokens"), int)
+                                        or isinstance(route_config.get("max_output_tokens"), bool)
+                                        or not 1 <= route_config["max_output_tokens"] <= 8192
+                                    )
+                                )
                             ))
                             or not endpoint_policy_ok
                         ):
