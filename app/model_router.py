@@ -8,6 +8,7 @@ import math
 import os
 import re
 from typing import Mapping
+from urllib.parse import urlsplit
 
 
 _ROUTE_SCHEMA = "ola.model-routes/v1"
@@ -26,6 +27,7 @@ class ModelRoute:
     num_ctx: int | None
     route_id: str
     route_config_digest: str
+    route_config: dict
 
 
 def _positive_number(value, name: str, *, minimum: float, maximum: float) -> float:
@@ -121,6 +123,32 @@ def resolve_model_route(agent: str, *, invoice_task: bool = False,
         num_ctx = _bounded_int(raw_ctx, "OLA_OLLAMA_NUM_CTX",
                                minimum=2048, maximum=32768)
 
+    endpoint = (
+        env.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
+        if provider == "openai"
+        else env.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
+    )
+    try:
+        parsed_endpoint = urlsplit(str(endpoint).strip().rstrip("/"))
+        hostname = (parsed_endpoint.hostname or "").rstrip(".").lower()
+        port = parsed_endpoint.port
+    except ValueError:
+        raise ValueError("model provider endpoint is malformed") from None
+    if (
+        parsed_endpoint.scheme not in {"http", "https"}
+        or not hostname
+        or parsed_endpoint.username
+        or parsed_endpoint.password
+        or parsed_endpoint.query
+        or parsed_endpoint.fragment
+    ):
+        raise ValueError("model provider endpoint identity is invalid")
+    endpoint_identity = {
+        "scheme": parsed_endpoint.scheme.lower(),
+        "host": hostname,
+        "port": port,
+        "path": parsed_endpoint.path.rstrip("/"),
+    }
     material = {
         "schema": _ROUTE_SCHEMA,
         "agent": agent,
@@ -129,6 +157,7 @@ def resolve_model_route(agent: str, *, invoice_task: bool = False,
         "timeout_seconds": timeout,
         "num_predict": num_predict,
         "num_ctx": num_ctx,
+        "endpoint": endpoint_identity,
     }
     encoded = json.dumps(material, sort_keys=True, separators=(",", ":")).encode("utf-8")
     digest = hashlib.sha256(encoded).hexdigest()
@@ -141,4 +170,5 @@ def resolve_model_route(agent: str, *, invoice_task: bool = False,
         num_ctx=num_ctx,
         route_id=f"{provider}:{model}:{agent}",
         route_config_digest=digest,
+        route_config=material,
     )
