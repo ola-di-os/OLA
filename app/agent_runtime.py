@@ -233,7 +233,27 @@ def _invoke_llm(agent, task, context):
         raise RuntimeError("OLA_LLM_MODE must be deterministic or required")
     invoice_task = agent == "codeact" and context.get("service_id") == "invoice.verify"
     from .model_router import resolve_model_route
-    route = resolve_model_route(agent, invoice_task=invoice_task)
+    try:
+        route = resolve_model_route(agent, invoice_task=invoice_task)
+    except ValueError as exc:
+        reason = str(exc)
+        if "OpenAI endpoint" in reason:
+            raise RuntimeError(
+                "OPENAI_BASE_URL is not an approved HTTPS LLM endpoint"
+            ) from None
+        if "Ollama HTTPS endpoint must use port 443" in reason:
+            raise RuntimeError(
+                "OLLAMA_BASE_URL remote HTTPS port 443 is required"
+            ) from None
+        if "Ollama HTTP endpoint" in reason or "Ollama HTTPS endpoint must be allowlisted" in reason:
+            raise RuntimeError(
+                "OLLAMA_BASE_URL must use loopback HTTP or an allowlisted HTTPS host"
+            ) from None
+        if "model identifier is missing" in reason and provider == "openai":
+            raise RuntimeError(
+                "OLA_LLM_MODEL must be explicitly configured when LLM mode is required"
+            ) from None
+        raise
     provider = route.provider
     model = route.model
     response_schema = context.get("response_schema")
