@@ -82,7 +82,7 @@ def test_invalid_llm_timeout_is_rejected_before_provider_call(monkeypatch):
     monkeypatch.setenv("OLA_LLM_PROVIDER", "ollama")
     monkeypatch.setenv("OLA_LLM_MODE", "required")
     monkeypatch.setenv("OLA_LLM_MODEL", "qwen2.5:0.5b-instruct")
-    monkeypatch.setenv("OLA_LLM_TIMEOUT", "301")
+    monkeypatch.setenv("OLA_LLM_TIMEOUT", "901")
     calls = []
 
     class Response:
