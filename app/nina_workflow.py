@@ -128,7 +128,7 @@ def run_nina_workflow(*, tenant_id, requester_id, goal, allowed_tools, append,
                       fetch_records=None, require_overlap=False, expected_provider=None,
                       max_workers=6, worker_timeout_seconds=600,
                       workflow_deadline_seconds=1800, structured_output=True,
-                      result_validator=None):
+                      result_validator=None, require_model_digest=False):
     # The route checks NINA policy before calling this service. Defence in depth.
     supported = {"safe_expression", "local_mcp_tool_registry.sha256", "llm_agent"}
     if (not isinstance(allowed_tools, (list, tuple))
@@ -159,6 +159,8 @@ def run_nina_workflow(*, tenant_id, requester_id, goal, allowed_tools, append,
         raise WorkflowPlanError("structured_output must be a boolean")
     if result_validator is not None and not callable(result_validator):
         raise WorkflowPlanError("result_validator must be callable")
+    if not isinstance(require_model_digest, bool):
+        raise WorkflowPlanError("require_model_digest must be a boolean")
     if (not isinstance(max_workers, int) or isinstance(max_workers, bool)
             or not 1 <= max_workers <= 6):
         raise WorkflowPlanError("max_workers must be between 1 and 6")
@@ -233,6 +235,7 @@ def run_nina_workflow(*, tenant_id, requester_id, goal, allowed_tools, append,
             require_process_isolation=process_isolated,
             require_worker_schema=structured_output and process_isolated,
             require_semantic_pass=result_validator is not None,
+            require_model_digest=require_model_digest,
         )
     final_status = result["status"] if igor["status"] in ("VERIFIED", "UNKNOWN") else "BLOCK"
     return {**result, "status": final_status, "tenant_id": tenant_id, "planner": provenance,
