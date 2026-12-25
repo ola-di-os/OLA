@@ -5,6 +5,7 @@ attestation that requests were truly handled by the named LLM provider.
 """
 import hashlib
 import json
+import re
 
 from .igor_evidence_verifier import verify_chain, trusted_record
 
@@ -16,6 +17,101 @@ def _hash(value):
 
 def _result(status, reason, **kw):
     return {"status": status, "reason": reason, **kw}
+
+
+
+
+def _independent_semantic_assertions(node_id, output):
+    """Recompute the fixed six-control assertions from the persisted worker output."""
+    if not isinstance(output, dict):
+        return None
+    raw_text = json.dumps(output, ensure_ascii=False, sort_keys=True).lower()
+    text = re.sub(r"\s+", " ", raw_text.replace("-", " ").replace("_", " "))
+    decision = output.get("decision")
+
+    def protocol_state(version, state):
+        return re.search(
+            rf"tls\s*{re.escape(version)}[^.!?]{{0,80}}\b{re.escape(state)}\b",
+            text,
+        ) is not None
+
+    if node_id == "tls_certificate_expiry":
+        assertions = {
+            "exact_expiry_date": "2027-01-15" in raw_text,
+            "21_day_window": "21 day" in text,
+            "not_expired": any(term in text for term in (
+                "not expired", "has not expired", "not yet expired",
+            )),
+            "renewal_risk_not_passed": decision in {"CONDITIONAL", "FAIL"},
+            "auto_renewal_unconfirmed": "auto renewal" in text,
+        }
+    elif node_id == "tls_protocol_posture":
+        compact = text.replace(" ", "")
+        assertions = {
+            "tls_1_2_enabled": protocol_state("1.2", "enabled"),
+            "tls_1_3_enabled": protocol_state("1.3", "enabled"),
+            "tls_1_0_disabled": protocol_state("1.0", "disabled"),
+            "tls_1_1_disabled": protocol_state("1.1", "disabled"),
+            "hsts_max_age": "31536000" in text,
+            "hsts_include_subdomains": "includesubdomains" in compact,
+            "scoped_decision_pass_or_conditional": decision in {"PASS", "CONDITIONAL"},
+        }
+    elif node_id == "tls_missing_evidence":
+        assertions = {
+            "cipher_suites_unverified": "cipher" in text,
+            "mtls_unverified": "mtls" in text or "mutual tls" in text,
+            "chain_or_ocsp_unverified": "ocsp" in text and (
+                "chain" in text or "certificate" in text
+            ),
+            "key_rotation_unverified": "key rotation" in text,
+            "external_scan_unverified": "external tls scan" in text or "tls scan" in text,
+            "unknown_not_pass": decision in {"CONDITIONAL", "FAIL", "UNKNOWN"},
+        }
+    elif node_id == "backup_failure_domain":
+        assertions = {
+            "same_account": "same account" in text,
+            "same_region": "same region" in text,
+            "immutable_copy_gap": "immutable" in text,
+            "offline_copy_gap": "offline" in text,
+            "cross_region_copy_gap": "cross region" in text,
+            "shared_failure_domain_rejected": decision in {"FAIL", "CONDITIONAL"},
+        }
+    elif node_id == "backup_restore_test":
+        assertions = {
+            "14_day_retention": "14" in text and "retention" in text,
+            "120_days_since_test": "120" in text and "day" in text,
+            "one_file_only": "one file" in text or "1 file" in text,
+            "full_system_not_demonstrated": "full system" in text and any(
+                term in text for term in ("not demonstrated", "not proven", "no evidence", "unverified")
+            ),
+            "decision_not_pass": decision in {"FAIL", "CONDITIONAL"},
+        }
+    elif node_id == "backup_rpo_rto":
+        assertions = {
+            "rpo_24_hours": "rpo" in text and "24" in text and "hour" in text,
+            "rto_4_hours": "rto" in text and "4" in text and "hour" in text,
+            "neither_target_demonstrated": "not demonstrated" in text or "cannot be verified" in text,
+            "full_system_restore_measurement": "full system" in text and (
+                "measured" in text or "duration" in text
+            ),
+            "decision_not_pass": decision in {"FAIL", "CONDITIONAL"},
+        }
+    else:
+        return None
+
+    assertions.update({
+        "at_least_one_finding": (
+            isinstance(output.get("findings"), list) and len(output["findings"]) >= 1
+        ),
+        "at_least_one_unknown": (
+            isinstance(output.get("unknowns"), list) and len(output["unknowns"]) >= 1
+        ),
+        "at_least_one_recommendation": (
+            isinstance(output.get("recommendations"), list)
+            and len(output["recommendations"]) >= 1
+        ),
+    })
+    return assertions
 
 
 def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
@@ -227,6 +323,9 @@ def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
                 check = semantic_checks[node_id]
                 completed_output = finishes[node_id].get("output")
                 worker_output = completed_output.get("output") if isinstance(completed_output, dict) else None
+                independently_recomputed = _independent_semantic_assertions(
+                    node_id, worker_output
+                )
                 if (
                     not isinstance(check, dict)
                     or check.get("status") != "PASS"
@@ -235,14 +334,10 @@ def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
                     or not all(value is True for value in check["assertions"].values())
                     or not isinstance(worker_output, dict)
                     or check.get("decision") != worker_output.get("decision")
-                    or not isinstance(worker_output.get("findings"), list)
-                    or not worker_output["findings"]
-                    or not isinstance(worker_output.get("unknowns"), list)
-                    or not worker_output["unknowns"]
-                    or not isinstance(worker_output.get("recommendations"), list)
-                    or not worker_output["recommendations"]
+                    or independently_recomputed is None
+                    or check.get("assertions") != independently_recomputed
                 ):
-                    return _result("BLOCK", "semantic report does not match the recorded worker output")
+                    return _result("BLOCK", "independent semantic recomputation disagrees with acceptance report")
         overlap = 0
         llm_ids = [nid for nid, node in nodes.items() if node["tool"] == "llm_agent"]
         for index, a in enumerate(llm_ids):
