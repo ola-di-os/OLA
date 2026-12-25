@@ -1,3 +1,4 @@
+import hashlib
 import json
 
 from app.hashchain import canonical_json, compute_record_hash, compute_record_hash_v2, sealed_payload_json, EVIDENCE_META_KEY
@@ -14,7 +15,24 @@ def proof():
     ]}, allowed_tools={"llm_agent", "safe_expression"})
     def execute(node, deps):
         if node.tool == "llm_agent":
-            return {"output": node.id, "provider": "ollama", "model": "qwen", "response_id": node.id}
+            parsed = {
+                "decision": "PASS",
+                "findings": [],
+                "unknowns": [],
+                "recommendations": [],
+            }
+            raw = json.dumps(parsed, sort_keys=True, separators=(",", ":"))
+            return {
+                "output": raw,
+                "parsed_output": parsed,
+                "provider": "ollama",
+                "model": "qwen",
+                "response_id": f"ollama:client:{node.id}",
+                "provider_response_id": None,
+                "response_id_kind": "client_correlation",
+                "prompt_digest": "a" * 64,
+                "response_digest": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+            }
         return "4"
     WorkflowEngine(max_workers=2).run(nodes, execute,
         lambda event: events.append({**event, "requester_id": "person1",
@@ -43,11 +61,215 @@ def check(records, **kwargs):
                               expected_commit="expected", **kwargs)
 
 
+
+def process_proof():
+    import os
+    events = []
+    coordinator_pid = os.getpid()
+    nodes = validate_plan({"nodes": [
+        {"id": f"worker-{index}", "tool": "llm_agent",
+         "task": f"independent task {index}", "needs": []}
+        for index in range(6)
+    ]}, allowed_tools={"llm_agent"})
+
+    def execute(node, _dependencies):
+        index = int(node.id.rsplit("-", 1)[1])
+        started = 2_000_000 + index * 10
+        parsed = {
+            "decision": "PASS", "findings": [],
+            "unknowns": [], "recommendations": [],
+        }
+        raw = json.dumps(parsed, sort_keys=True, separators=(",", ":"))
+        return {
+            "output": raw,
+            "parsed_output": parsed,
+            "provider": "ollama",
+            "model": "qwen-test",
+            "response_id": f"ollama:client:response-{index}",
+            "provider_response_id": None,
+            "response_id_kind": "client_correlation",
+            "prompt_digest": "a" * 64,
+            "response_digest": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+            "_worker": {
+                "pid": 30001 + index,
+                "parent_pid": coordinator_pid,
+                "started_ns": started,
+                "finished_ns": started + 100,
+                "process_started_ns": 1_000_000,
+                "process_finished_ns": 3_000_000,
+                "exit_code": 0,
+                "execution_boundary": "process",
+            },
+        }
+
+    WorkflowEngine(max_workers=6).run(
+        nodes, execute,
+        lambda event: events.append({
+            **event, "requester_id": "requester",
+            "planner": {"response_id": "plan"},
+            "commit": "expected", "coordinator_pid": coordinator_pid,
+        }),
+        run_id="process-run",
+    )
+    return process_rehash(events), coordinator_pid
+
+
+def process_rehash(events):
+    records = []
+    prev = "0" * 64
+    for seq, event in enumerate(events):
+        event = dict(event)
+        event.pop(EVIDENCE_META_KEY, None)
+        raw = sealed_payload_json(event["event"], event, producer="ola_runtime")
+        current = compute_record_hash_v2(
+            "tenant", seq, prev, event["event"], "ola_runtime", raw
+        )
+        records.append({
+            "tenant_id": "tenant", "seq": seq, "prev_hash": prev,
+            "record_hash": current, "record_type": event["event"],
+            "payload_json": raw,
+        })
+        prev = current
+    return records
+
+
+def test_igor_requires_six_distinct_worker_pids_and_full_process_overlap():
+    evidence, _coordinator = process_proof()
+    report = verify_dag_records(
+        evidence, tenant_id="tenant", run_id="process-run",
+        expected_commit="expected", expected_provider="ollama",
+        require_overlap=True, require_process_isolation=True,
+        expected_worker_count=6, require_all_processes_overlap=True,
+    )
+    assert report["status"] == "VERIFIED", report
+    assert report["worker_count"] == 6
+    assert len(set(report["worker_pids"].values())) == 6
+    assert report["process_overlap_ns"] > 0
+    assert report["overlap_ns"] > 0
+
+
+def test_igor_blocks_duplicate_or_wrong_parent_worker_pid_after_chain_rehash():
+    import json
+    evidence, coordinator_pid = process_proof()
+    events = [json.loads(row["payload_json"]) for row in evidence]
+    completed = [event for event in events if event["event"] == "task.completed"]
+    completed[1]["worker_pid"] = completed[0]["worker_pid"]
+    forged = process_rehash(events)
+    report = verify_dag_records(
+        forged, tenant_id="tenant", run_id="process-run",
+        expected_commit="expected", expected_provider="ollama",
+        require_process_isolation=True, expected_worker_count=6,
+    )
+    assert report["status"] == "BLOCK"
+
+    events = [json.loads(row["payload_json"]) for row in evidence]
+    completed = [event for event in events if event["event"] == "task.completed"]
+    completed[0]["worker_parent_pid"] = coordinator_pid + 1
+    forged = process_rehash(events)
+    report = verify_dag_records(
+        forged, tenant_id="tenant", run_id="process-run",
+        expected_commit="expected", require_process_isolation=True,
+        expected_worker_count=6,
+    )
+    assert report["status"] == "BLOCK"
+
+
+def test_igor_recomputes_response_digest_even_after_outer_chain_is_rehashed():
+    events = [json.loads(row["payload_json"]) for row in process_proof()[0]]
+    completed = next(event for event in events if event["event"] == "task.completed")
+    completed["output"]["output"] += " "
+    from app.workflow_engine import _digest
+    completed["output_digest"] = _digest(completed["output"])
+    forged = process_rehash(events)
+    report = verify_dag_records(
+        forged,
+        tenant_id="tenant",
+        run_id="process-run",
+        expected_commit="expected",
+        expected_provider="ollama",
+        require_process_isolation=True,
+        expected_worker_count=6,
+    )
+    assert report["status"] == "BLOCK"
+    assert "response digest" in report["reason"].lower()
+
+
+def test_igor_rejects_raw_and_parsed_response_disagreement_after_rehash():
+    events = [json.loads(row["payload_json"]) for row in process_proof()[0]]
+    completed = next(event for event in events if event["event"] == "task.completed")
+    completed["output"]["parsed_output"]["decision"] = "FAIL"
+    from app.workflow_engine import _digest
+    completed["output_digest"] = _digest(completed["output"])
+    forged = process_rehash(events)
+    report = verify_dag_records(
+        forged,
+        tenant_id="tenant",
+        run_id="process-run",
+        expected_commit="expected",
+        expected_provider="ollama",
+        require_process_isolation=True,
+        expected_worker_count=6,
+    )
+    assert report["status"] == "BLOCK"
+    assert "parsed worker output" in report["reason"].lower()
+
+
+def test_fresh_igor_verifier_runs_in_a_distinct_os_process():
+    import os
+    from app.igor_workflow import verify_dag_records_fresh
+
+    evidence, _coordinator = process_proof()
+    report = verify_dag_records_fresh(
+        evidence, tenant_id="tenant", run_id="process-run",
+        expected_commit="expected", expected_provider="ollama",
+        require_overlap=True, require_process_isolation=True,
+        expected_worker_count=6, require_all_processes_overlap=True,
+    )
+    assert report["status"] == "VERIFIED", report
+    assert report["independent_verifier_pid"] != os.getpid()
+    assert report["independent_verifier_parent_pid"] == os.getpid()
+
 def test_standalone_verifier_recomputes_full_trace():
     report = check(proof())
     assert report["status"] == "VERIFIED", report
     assert report["verified_nodes"] == 3
     assert report["report_digest"]
+
+
+def test_igor_binds_model_generated_dag_to_raw_planner_response():
+    import hashlib
+
+    events = [json.loads(row["payload_json"]) for row in proof()]
+    plan_event = events[0]
+    plan_output = json.dumps(
+        {"nodes": plan_event["nodes"]},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    planner = {
+        "provider": "ollama",
+        "model": "qwen-test",
+        "invocation_type": "real_llm",
+        "response_id": "ollama:client:planner-1",
+        "provider_response_id": None,
+        "response_id_kind": "client_correlation",
+        "prompt_digest": "a" * 64,
+        "response_digest": hashlib.sha256(plan_output.encode("utf-8")).hexdigest(),
+        "attempts": 1,
+    }
+    for event in events:
+        event["planner"] = planner
+    events[0]["planner_output"] = plan_output
+
+    records = rehash(events)
+    report = check(records)
+    assert report["status"] == "VERIFIED", report
+
+    events[0]["planner_output"] = plan_output.replace('"alpha"', '"tampered-alpha"')
+    tampered_records = rehash(events)
+    tampered = check(tampered_records)
+    assert tampered["status"] == "BLOCK"
+    assert "planner response digest" in tampered["reason"].lower()
 
 
 def test_tamper_breaks_chain_even_when_execution_claims_success():

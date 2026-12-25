@@ -104,6 +104,29 @@ class WorkflowEngine:
             started = time.perf_counter_ns()
             value = execute(node, deps)
             finished = time.perf_counter_ns()
+            if isinstance(value, dict) and "_worker" in value:
+                worker = value["_worker"]
+                if not isinstance(worker, dict):
+                    raise ValueError("worker metadata must be an object")
+                pid = worker.get("pid")
+                parent_pid = worker.get("parent_pid")
+                worker_started = worker.get("started_ns")
+                worker_finished = worker.get("finished_ns")
+                process_started = worker.get("process_started_ns")
+                process_finished = worker.get("process_finished_ns")
+                exit_code = worker.get("exit_code")
+                boundary = worker.get("execution_boundary")
+                if (not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0
+                        or not isinstance(parent_pid, int) or isinstance(parent_pid, bool) or parent_pid <= 0
+                        or not isinstance(worker_started, int) or isinstance(worker_started, bool)
+                        or not isinstance(worker_finished, int) or isinstance(worker_finished, bool)
+                        or not isinstance(process_started, int) or isinstance(process_started, bool)
+                        or not isinstance(process_finished, int) or isinstance(process_finished, bool)
+                        or isinstance(exit_code, bool) or not isinstance(exit_code, int) or exit_code != 0
+                        or not process_started <= worker_started < worker_finished <= process_finished
+                        or boundary != "process"):
+                    raise ValueError("worker process metadata is invalid")
+                return value, worker_started, worker_finished
             return value, started, finished
 
         with ThreadPoolExecutor(max_workers=self.max_workers, thread_name_prefix="ola-nina") as pool:
@@ -149,13 +172,33 @@ class WorkflowEngine:
                         if len(serialized.encode()) > 8192:
                             raise ValueError("output exceeds policy limit")
                         results[node.id] = value
+                        worker = value.get("_worker", {}) if isinstance(value, dict) else {}
+                        persisted_value = dict(value) if isinstance(value, dict) else value
+                        if isinstance(persisted_value, dict):
+                            persisted_value.pop("_worker", None)
                         record({"event": "task.completed", "run_id": run_id, "node_id": node.id,
-                                "output_digest": _digest(value), "output": value,
-                                "worker_started_ns": started, "worker_finished_ns": finished})
+                                "output_digest": _digest(persisted_value), "output": persisted_value,
+                                "worker_started_ns": started, "worker_finished_ns": finished,
+                                "worker_pid": worker.get("pid"),
+                                "worker_parent_pid": worker.get("parent_pid"),
+                                "worker_process_started_ns": worker.get("process_started_ns"),
+                                "worker_process_finished_ns": worker.get("process_finished_ns"),
+                                "worker_exit_code": worker.get("exit_code"),
+                                "execution_boundary": worker.get("execution_boundary", "in_process")})
                     except Exception as exc:
                         failures[node.id] = type(exc).__name__
+                        diagnostic = getattr(exc, "diagnostic", None)
+                        safe_diagnostic = {}
+                        if isinstance(diagnostic, dict):
+                            for key in ("error_code", "retryable", "provider", "http_status",
+                                        "worker_pid", "worker_parent_pid", "execution_boundary",
+                                        "error_type", "error_module", "exit_code",
+                                        "termination_signal"):
+                                item = diagnostic.get(key)
+                                if isinstance(item, (str, bool, int)) or item is None:
+                                    safe_diagnostic[key] = item
                         record({"event": "task.failed", "run_id": run_id, "node_id": node.id,
-                                "error_class": type(exc).__name__})
+                                "error_class": type(exc).__name__, **safe_diagnostic})
         # Python cannot forcibly stop a running worker; the pool waits for
         # in-flight calls to settle before publishing any terminal result.
         # Expired workflows must never schedule dependants or claim VERIFIED.

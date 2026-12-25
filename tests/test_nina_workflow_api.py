@@ -7,7 +7,6 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.database import SessionLocal
 from app.models import Tenant, ApiKey
-import app.agent_runtime as agent_runtime
 
 
 def _tenant(key):
@@ -18,6 +17,7 @@ def _tenant(key):
         db.add(ApiKey(id=str(uuid.uuid4()), tenant_id=tenant_id,
                       key_hash=api_key_fingerprint(key)))
         db.commit()
+    return tenant_id
 
 
 def test_workflow_endpoint_is_disabled_by_default(monkeypatch):
@@ -30,36 +30,44 @@ def test_workflow_endpoint_is_disabled_by_default(monkeypatch):
     assert "disabled" in response.json()["detail"]
 
 
-def test_workflow_endpoint_runs_real_route_with_mocked_external_model(monkeypatch):
+def test_workflow_endpoint_passes_authenticated_context_to_nina_runtime(monkeypatch):
+    import app.main as main_module
+
     key = f"workflow-enabled-{uuid.uuid4()}"
-    _tenant(key)
+    tenant_id = _tenant(key)
     monkeypatch.setenv("OLA_PARALLEL_WORKFLOWS_ENABLED", "1")
     calls = []
 
-    def fake_provider(agent, task, context):
-        calls.append(agent)
-        if agent == "nina_dag_planner":
-            return {
-                "invocation_type": "real_llm", "response_id": "plan-response-id",
-                "provider": "ollama", "model": "mock-model",
-                "output": '{"nodes":[{"id":"analyst","tool":"llm_agent","task":"analyse","needs":[]},'
-                          '{"id":"reviewer","tool":"llm_agent","task":"review","needs":["analyst"]}]}',
-            }
+    def fake_runtime(**kwargs):
+        calls.append(kwargs)
         return {
-            "invocation_type": "real_llm", "response_id": f"agent-{agent}",
-            "provider": "ollama", "model": "mock-model", "output": f"result:{agent}",
+            "run_id": "test-run",
+            "status": "COMPLETED_UNVERIFIED",
+            "verified": False,
+            "human_gate": "NOT_APPROVED",
+            "evidence_ids": ["one", "two"],
+            "igor": {"status": "VERIFIED"},
         }
 
-    monkeypatch.setattr(agent_runtime, "_invoke_llm", fake_provider)
-    response = TestClient(app).post("/nina-workflow",
-        headers={"X-API-Key": key}, json={"task": "analyse, review and report"})
+    monkeypatch.setattr(main_module, "run_nina_workflow", fake_runtime)
+    response = TestClient(app).post(
+        "/nina-workflow",
+        headers={"X-API-Key": key},
+        json={"task": "analyse, review and report"},
+    )
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "COMPLETED_UNVERIFIED"
     assert body["verified"] is False
     assert body["human_gate"] == "NOT_APPROVED"
-    assert len(body["evidence_ids"]) == 6
-    assert calls == ["nina_dag_planner", "analyst", "reviewer"]
+    assert len(body["evidence_ids"]) == 2
+    assert len(calls) == 1
+    assert calls[0]["tenant_id"] == tenant_id
+    assert calls[0]["goal"] == "analyse, review and report"
+    assert calls[0]["allowed_tools"] == ["llm_agent"]
+    assert calls[0]["requester_id"]
+    assert callable(calls[0]["append"])
+    assert callable(calls[0]["fetch_records"])
 
 
 def test_external_api_cannot_forge_dag_runtime_provenance():

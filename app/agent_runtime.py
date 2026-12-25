@@ -1,11 +1,10 @@
 import ast
 import hashlib
-import ipaddress
 import json
+import math
 import operator
 import os
 import uuid
-from urllib.parse import urlsplit
 
 from sqlalchemy import select
 
@@ -37,30 +36,26 @@ def _digest(value):
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def _validate_ollama_base_url(base_url):
+def _configured_provider_timeout():
+    raw = os.getenv("OLA_LLM_TIMEOUT", "120")
     try:
-        parsed = urlsplit(base_url)
-        host = (parsed.hostname or "").rstrip(".").lower()
-        parsed.port
-    except ValueError:
-        raise RuntimeError("OLLAMA_BASE_URL is not an approved Ollama endpoint") from None
-    if (not host or parsed.username or parsed.password or parsed.query or parsed.fragment
-            or parsed.scheme not in {"http", "https"}):
-        raise RuntimeError("OLLAMA_BASE_URL is not an approved Ollama endpoint")
-    try:
-        is_loopback = ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        is_loopback = host == "localhost"
-    allowed_hosts = {
-        item.strip().lower().rstrip(".")
-        for item in os.getenv("OLA_OLLAMA_ALLOWED_HOSTS", "").split(",")
-        if item.strip()
-    }
-    if parsed.scheme == "http" and not is_loopback:
-        raise RuntimeError("OLLAMA_BASE_URL requires loopback HTTP or an allowlisted HTTPS host")
-    if parsed.scheme == "https" and not is_loopback and host not in allowed_hosts:
-        raise RuntimeError("OLLAMA_BASE_URL requires loopback HTTP or an allowlisted HTTPS host")
-    return base_url
+        value = float(raw)
+    except (TypeError, ValueError):
+        raise ValueError("OLA_LLM_TIMEOUT must be a finite positive number") from None
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError("OLA_LLM_TIMEOUT must be a finite positive number")
+    return min(600.0, max(1.0, value))
+
+
+
+def _configured_max_output_tokens():
+    raw = os.getenv("OLA_LLM_MAX_OUTPUT_TOKENS", "512")
+    if not isinstance(raw, str) or not raw.isascii() or not raw.isdecimal():
+        raise ValueError("OLA_LLM_MAX_OUTPUT_TOKENS must be an integer from 1 to 4096")
+    value = int(raw)
+    if not 1 <= value <= 4096:
+        raise ValueError("OLA_LLM_MAX_OUTPUT_TOKENS must be an integer from 1 to 4096")
+    return value
 
 
 MAX_AGENT_TASK_CHARS = 4096
@@ -142,153 +137,48 @@ def _mcp_tool_call(name, arguments):
 
 
 def _invoke_llm(agent, task, context):
-    """Invoke the configured real LLM provider; fail closed when required but unavailable."""
+    """Apply local model policy, then route to exactly one provider adapter."""
     provider = os.getenv("OLA_LLM_PROVIDER", "openai").strip().lower()
     mode = os.getenv("OLA_LLM_MODE", "deterministic").strip().lower()
     if mode == "deterministic":
         return None
     if mode != "required":
         raise RuntimeError("OLA_LLM_MODE must be deterministic or required")
+
+    if provider not in {"openai", "ollama"}:
+        raise RuntimeError(f"OLA_LLM_MODE=required but unsupported provider: {provider}")
+
+    response_schema = context.get("response_schema")
+    if agent == "nina_dag_planner" and response_schema is None:
+        raise ValueError("planner requires a provider-neutral JSON response schema")
+    if response_schema is not None:
+        if not isinstance(response_schema, dict) or response_schema.get("type") != "object":
+            raise ValueError("response_schema must be an explicit JSON object schema")
+
     prompt = canonical_json({"agent": agent, "task": task, "context": context})
     system_message = (
-        "You are one agent in OLA di-OS. Return concise JSON-compatible reasoning output. "
+        "You are one agent in OLA di-OS. Return concise reasoning output. "
         "Do not claim tools or evidence you did not actually use."
     )
-    import httpx
+    if response_schema is not None:
+        system_message += " Return only one JSON object that satisfies the supplied response schema."
 
-    if provider == "openai":
-        api_key = os.getenv("OPENAI_API_KEY")
-        if not api_key:
-            if mode == "required":
-                raise RuntimeError("OLA_LLM_MODE=required but OPENAI_API_KEY is missing")
-            return None
-        model = os.getenv("OLA_LLM_MODEL", "").strip()
-        if not model:
-            raise RuntimeError("OLA_LLM_MODEL must be explicitly configured when LLM mode is required")
-        base_url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-        parsed_url = urlsplit(base_url)
-        allowed_hosts = {host.strip().lower() for host in os.getenv("OLA_LLM_ALLOWED_HOSTS", "api.openai.com").split(",") if host.strip()}
-        if (parsed_url.scheme != "https" or not parsed_url.hostname
-                or parsed_url.hostname.lower() not in allowed_hosts
-                or parsed_url.username or parsed_url.password or parsed_url.query or parsed_url.fragment):
-            raise RuntimeError("OPENAI_BASE_URL is not an approved HTTPS LLM endpoint")
-        endpoint = base_url + "/responses"
-        payload = {
-            "model": model,
-            "input": [
-                {"role": "system", "content": system_message},
-                {"role": "user", "content": prompt},
-            ],
-        }
-        response = httpx.post(
-            endpoint,
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-            json=payload,
-            timeout=min(15.0, max(1.0, float(os.getenv("OLA_LLM_TIMEOUT", "15")))),
-        )
-        response.raise_for_status()
-        body = response.json()
-        output = body.get("output_text")
-        if not output:
-            parts = []
-            for item in body.get("output", []):
-                for content in item.get("content", []):
-                    if content.get("type") in {"output_text", "text"} and content.get("text"):
-                        parts.append(content["text"])
-            output = "\n".join(parts)
-        if not output:
-            raise RuntimeError("OpenAI response contained no output text")
-        return {
-            "provider": "openai",
-            "model": model,
-            "invocation_type": "real_llm",
-            "prompt_digest": _digest(prompt),
-            "output": output,
-            "response_id": body.get("id"),
-        }
+    from .model_router import route_llm_request
 
-    if provider == "ollama":
-        model = os.getenv("OLA_LLM_MODEL", os.getenv("OLLAMA_MODEL", "qwen2.5:0.5b-instruct"))
-        base_url = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").strip().rstrip("/")
-        base_url = _validate_ollama_base_url(base_url)
-        options = {"temperature": 0}
-        token_budget = os.getenv("OLA_OLLAMA_NUM_PREDICT")
-        if token_budget is not None:
-            if not token_budget.isascii() or not token_budget.isdecimal() or not 1 <= int(token_budget) <= 512:
-                raise ValueError("OLA_OLLAMA_NUM_PREDICT must be an integer from 1 to 512")
-            options["num_predict"] = int(token_budget)
-        payload = {
-            "model": model,
-            "messages": [
-                {"role": "system", "content": system_message},
-                {"role": "user", "content": prompt},
-            ],
-            "stream": False,
-            "options": options,
-        }
-        if agent == "nina_dag_planner":
-            # A JSON DAG needs more room than short worker answers. Ollama's
-            # structured JSON mode keeps the plan machine-readable; validation
-            # of allowed tools, dependencies and sizes still happens separately.
-            allowed = context.get("allowed_tools", [])
-            if (not isinstance(allowed, list) or not allowed
-                    or not all(isinstance(tool, str) and tool for tool in allowed)):
-                raise ValueError("planner requires explicit allowlisted capabilities")
-            payload["format"] = {
-                "type": "object",
-                "properties": {
-                    "nodes": {
-                        "type": "array",
-                        "minItems": 1,
-                        "maxItems": 16,
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "id": {"type": "string", "minLength": 1, "maxLength": 40},
-                                "tool": {"type": "string", "enum": allowed},
-                                "task": {"type": "string", "minLength": 1, "maxLength": 1000},
-                                "needs": {"type": "array", "items": {"type": "string"}},
-                            },
-                            "required": ["id", "tool", "task", "needs"],
-                            "additionalProperties": False,
-                        },
-                    },
-                },
-                "required": ["nodes"],
-                "additionalProperties": False,
-            }
-            if context.get("independent_only") is True:
-                # Independent goal: model still chooses task count/IDs/content,
-                # but cannot hallucinate dependencies on nonexistent DAG nodes.
-                nodes_schema = payload["format"]["properties"]["nodes"]
-                nodes_schema["minItems"] = 2
-                nodes_schema["maxItems"] = 4
-                nodes_schema["items"]["properties"]["needs"]["maxItems"] = 0
-            options["num_predict"] = max(options.get("num_predict", 0), 256)
-        response = httpx.post(
-            f"{base_url}/api/chat",
-            headers={"Content-Type": "application/json"},
-            json=payload,
-            timeout=min(15.0, max(1.0, float(os.getenv("OLA_LLM_TIMEOUT", "15")))),
-        )
-        response.raise_for_status()
-        body = response.json()
-        output = body.get("message", {}).get("content")
-        if not output:
-            raise RuntimeError("Ollama response contained no message content")
-        response_id = body.get("id") or f"ollama:{_digest(canonical_json(body))}"
-        return {
-            "provider": "ollama",
-            "model": model,
-            "invocation_type": "real_llm",
-            "prompt_digest": _digest(prompt),
-            "output": output,
-            "response_id": response_id,
-        }
-
-    if mode == "required":
-        raise RuntimeError(f"OLA_LLM_MODE=required but unsupported provider: {provider}")
-    return None
+    timeout_seconds = _configured_provider_timeout()
+    max_output_tokens = (
+        _configured_max_output_tokens() if provider == "openai" else 512
+    )
+    return route_llm_request(
+        provider,
+        agent=agent,
+        task=task,
+        context=context,
+        prompt=prompt,
+        system_message=system_message,
+        timeout_seconds=timeout_seconds,
+        max_output_tokens=max_output_tokens,
+    )
 
 def _invoke_local_deterministic_model(agent, task, context):
     prompt = canonical_json({"agent": agent, "task": task, "context": context})

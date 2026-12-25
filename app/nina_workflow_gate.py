@@ -11,7 +11,7 @@ from .runtime_provenance import runtime_source_commit
 from .models import EvidenceRecord
 from .evidence_writer import append_evidence_v4_locked
 from .igor_evidence_verifier import verify_chain, trusted_record
-from .igor_workflow import verify_dag_records
+from .igor_workflow import verify_dag_records_fresh
 from .human_gate import HumanGate, ReviewDecision
 from .nina_igor import NinaIgorChain, STATUS_FIELDS
 
@@ -55,8 +55,19 @@ def approve_workflow(*, tenant_id, approver_id, run_id, tip_hash, report_digest,
             raise WorkflowApprovalRejected(409, "unique DAG plan evidence required")
         if plan_events[0].get("requester_id") == approver_id:
             raise WorkflowApprovalRejected(403, "requester cannot approve own workflow")
-        report = verify_dag_records(
-            records, tenant_id=tenant_id, run_id=run_id, expected_commit=expected_commit,
+        worker_count = sum(
+            1 for node in plan_events[0].get("nodes", [])
+            if isinstance(node, dict) and node.get("tool") == "llm_agent"
+        )
+        report = verify_dag_records_fresh(
+            records,
+            tenant_id=tenant_id,
+            run_id=run_id,
+            expected_commit=expected_commit,
+            require_overlap=worker_count > 1,
+            require_process_isolation=worker_count > 0,
+            expected_worker_count=worker_count if worker_count > 0 else None,
+            require_all_processes_overlap=worker_count > 1,
         )
         if report["status"] != "VERIFIED" or report.get("report_digest") != report_digest:
             raise WorkflowApprovalRejected(409, "independent IGOR report does not match approved tip")
