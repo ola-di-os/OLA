@@ -38,10 +38,14 @@ def test_bounded_generation_is_forwarded_to_real_ollama_transport():
     assert result["response_id_kind"] == "derived_response_fingerprint"
     assert result["created_at"] == "2026-12-07T08:00:00Z"
 
-def test_unconfigured_budget_preserves_existing_behavior():
+def test_unconfigured_budget_uses_bounded_default_context_and_generation():
     with patch.dict("os.environ", _BASE_ENV, clear=True), patch("httpx.post", return_value=_fake_response()) as post:
         _invoke_llm("react", "test", {})
-    assert post.call_args.kwargs["json"]["options"] == {"temperature": 0}
+    assert post.call_args.kwargs["json"]["options"] == {
+        "temperature": 0,
+        "num_ctx": 4096,
+        "num_predict": 512,
+    }
 
 @pytest.mark.parametrize("budget", ["", "0", "-1", "513", "10.5", " 96", "true", "inf", "NaN"])
 def test_invalid_budgets_block_before_network(budget):
