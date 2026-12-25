@@ -327,17 +327,21 @@ def run_worker_process(
             environ=env,
         ))
 
-    return {
-        "output": output,
-        "worker_pid": worker_pid,
-        "worker_parent_pid": worker_parent_pid,
-        "worker_started_ns": worker_started_ns,
-        "worker_finished_ns": worker_finished_ns,
-        "exit_code": process.returncode,
-        "stderr_sha256": hashlib.sha256(stderr).hexdigest(),
-        "stderr_excerpt": _safe_excerpt(stderr, env),
-        "execution_boundary": "subprocess",
-    }
+    from .workflow_engine import WorkerExecutionResult
+
+    return WorkerExecutionResult(
+        output=output,
+        metadata={
+            "worker_pid": worker_pid,
+            "worker_parent_pid": worker_parent_pid,
+            "worker_started_ns": worker_started_ns,
+            "worker_finished_ns": worker_finished_ns,
+            "exit_code": process.returncode,
+            "stderr_sha256": hashlib.sha256(stderr).hexdigest(),
+            "stderr_excerpt": _safe_excerpt(stderr, env),
+            "execution_boundary": "subprocess",
+        },
+    )
 
 
 def _child_main() -> int:
