@@ -242,6 +242,43 @@ def test_six_distinct_worker_processes_can_wait_behind_two_provider_slots():
         slot_pool.cleanup()
 
 
+def test_provider_concurrency_pool_is_shared_across_independent_workflows(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from app.process_boundary import create_provider_slot_pool, run_in_fresh_process
+
+    shared_dir = str(tmp_path / "global-provider-slots")
+    pool_a = create_provider_slot_pool(2, shared=True, directory=shared_dir)
+    pool_b = create_provider_slot_pool(2, shared=True, directory=shared_dir)
+    try:
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            futures = [
+                executor.submit(
+                    run_in_fresh_process,
+                    _process_sleep,
+                    (0.5,),
+                    timeout_seconds=5,
+                    slot_pool=pool_a if index % 2 == 0 else pool_b,
+                )
+                for index in range(4)
+            ]
+            results = [future.result(timeout=8) for future in futures]
+
+        assert len({result.pid for result in results}) == 4
+        points = []
+        for result in results:
+            points.append((result.started_ns, 1))
+            points.append((result.finished_ns, -1))
+        active = maximum = 0
+        for _timestamp, change in sorted(points, key=lambda item: (item[0], item[1])):
+            active += change
+            maximum = max(maximum, active)
+        assert maximum <= 2
+        assert maximum == 2
+    finally:
+        pool_a.cleanup()
+        pool_b.cleanup()
+
+
 def test_killed_worker_releases_provider_slot_for_following_worker(tmp_path):
     from app.process_boundary import (
         ProcessBoundaryError,
