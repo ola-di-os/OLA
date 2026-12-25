@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import uuid
@@ -25,21 +26,50 @@ def main() -> int:
         raise RuntimeError("a real provider and exact model identifier must be configured")
     provider = os.environ["OLA_LLM_PROVIDER"].strip().lower()
     configured_model = os.getenv("OLA_LLM_MODEL") or os.getenv("OLLAMA_MODEL")
+    model_digest = None
     if provider == "ollama":
+        import httpx
+        from app.agent_runtime import _validate_ollama_base_url
+
         acceptance_model = os.getenv("OLA_SIX_WORKER_ACCEPTANCE_MODEL", "qwen2.5:3b")
-        pull = subprocess.run(
-            ["ollama", "pull", acceptance_model],
-            capture_output=True,
-            text=True,
-            timeout=900,
-            env=dict(os.environ),
-            shell=False,
-            check=False,
+        base_url = _validate_ollama_base_url(
+            os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").strip().rstrip("/")
         )
-        if pull.returncode != 0:
-            raise RuntimeError(
-                "the exact six-worker Ollama acceptance model could not be prepared"
+        timeout = httpx.Timeout(
+            timeout=900,
+            connect=5,
+            read=900,
+            write=60,
+            pool=5,
+        )
+        with httpx.Client(
+            timeout=timeout,
+            follow_redirects=False,
+            trust_env=False,
+        ) as client:
+            pull = client.post(
+                base_url + "/api/pull",
+                json={"name": acceptance_model, "stream": False},
             )
+            pull.raise_for_status()
+            pull_result = pull.json()
+            if pull_result.get("status") != "success":
+                raise RuntimeError("the exact six-worker Ollama model pull was not confirmed")
+            inventory = client.get(base_url + "/api/tags")
+            inventory.raise_for_status()
+            models = inventory.json().get("models", [])
+        match = next(
+            (item for item in models
+             if item.get("name") == acceptance_model
+             or item.get("model") == acceptance_model),
+            None,
+        )
+        digest_value = match.get("digest") if isinstance(match, dict) else None
+        if not isinstance(digest_value, str):
+            raise RuntimeError("Ollama did not return a digest for the acceptance model")
+        model_digest = digest_value if digest_value.startswith("sha256:") else "sha256:" + digest_value
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", model_digest):
+            raise RuntimeError("Ollama returned a malformed model digest")
         configured_model = acceptance_model
         os.environ["OLA_LLM_MODEL"] = acceptance_model
         os.environ["OLLAMA_MODEL"] = acceptance_model
@@ -53,6 +83,7 @@ def main() -> int:
                 "provider": provider,
                 "model": configured_model,
                 "timeout_seconds": 600,
+                "model_digest": model_digest,
             }
         },
     }
@@ -116,6 +147,7 @@ def main() -> int:
         workflow_deadline_seconds=1800,
         structured_output=True,
         result_validator=validate_six_worker_semantics,
+        require_model_digest=(provider == "ollama"),
     )
 
     records = read_tenant_evidence(tenant_id)
@@ -173,6 +205,7 @@ def main() -> int:
             "run_id": result.get("run_id"),
             "expected_commit": source_commit,
             "expected_provider": provider,
+            "require_model_digest": (provider == "ollama"),
             "coordinator_pid": coordinator_pid,
         }).encode("utf-8"),
         capture_output=True,
