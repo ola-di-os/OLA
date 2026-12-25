@@ -19,6 +19,22 @@ def _write_json(path: Path, value) -> str:
 def main() -> int:
     if os.getenv("OLA_LLM_MODE") != "required":
         raise RuntimeError("OLA_LLM_MODE=required is mandatory for real six-worker acceptance")
+    if not os.getenv("OLA_LLM_PROVIDER") or not (
+        os.getenv("OLA_LLM_MODEL") or os.getenv("OLLAMA_MODEL")
+    ):
+        raise RuntimeError("a real provider and exact model identifier must be configured")
+    if "OLA_MODEL_ROUTES_JSON" not in os.environ:
+        os.environ["OLA_MODEL_ROUTES_JSON"] = json.dumps({
+            "schema": "ola.model-routes/v1",
+            "routes": {
+                "*": {
+                    "provider": os.environ["OLA_LLM_PROVIDER"],
+                    "timeout_seconds": 600,
+                    "num_predict": 512,
+                    "num_ctx": 2048,
+                }
+            },
+        }, sort_keys=True, separators=(",", ":"))
 
     from app.database import SessionLocal
     from app.main import append_record, read_tenant_evidence
@@ -141,10 +157,6 @@ def main() -> int:
     evidence_sha256 = _write_json(evidence_path, records)
     proof["evidence_sha256"] = evidence_sha256
     proof_sha256 = _write_json(proof_path, proof)
-    proof["proof_sha256"] = proof_sha256
-
-    # Rewrite proof once to include the digest of the pre-digest proof file;
-    # the self-hash is deliberately omitted to avoid a circular hash.
     print(json.dumps({
         "status": "PASS" if fresh_igor.get("ok") and result.get("status") == "COMPLETED_UNVERIFIED" else "FAIL",
         "run_id": result.get("run_id"),
