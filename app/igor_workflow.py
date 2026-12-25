@@ -292,9 +292,26 @@ def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
                     if require_process_isolation:
                         route_id = output.get("route_id")
                         route_digest = output.get("route_config_digest")
+                        route_config = output.get("route_config")
                         raw_digest = output.get("raw_output_sha256")
-                        if not isinstance(route_id, str) or not route_id:
-                            return _result("BLOCK", "model route identity missing")
+                        if not isinstance(route_id, str) or route_id != (
+                                f"{output.get('provider')}:{output.get('model')}:{nid}"):
+                            return _result("BLOCK", "model route identity missing or inconsistent")
+                        if not isinstance(route_config, dict) or _hash(route_config) != route_digest:
+                            return _result("BLOCK", "model route manifest digest mismatch")
+                        endpoint = route_config.get("endpoint")
+                        if (
+                            route_config.get("agent") != nid
+                            or route_config.get("provider") != output.get("provider")
+                            or route_config.get("model") != output.get("model")
+                            or not isinstance(endpoint, dict)
+                            or set(endpoint) != {"scheme", "host", "port", "path"}
+                            or endpoint.get("scheme") not in {"http", "https"}
+                            or not isinstance(endpoint.get("host"), str)
+                            or not endpoint["host"]
+                            or not isinstance(endpoint.get("path"), str)
+                        ):
+                            return _result("BLOCK", "model route manifest fields are inconsistent")
                         for field, digest in (("route", route_digest), ("raw output", raw_digest)):
                             if (not isinstance(digest, str) or len(digest) != 64
                                     or any(ch not in "0123456789abcdef" for ch in digest)):
