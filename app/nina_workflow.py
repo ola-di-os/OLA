@@ -292,6 +292,12 @@ def run_nina_workflow(*, tenant_id, requester_id, goal, allowed_tools, append,
     )
 
     process_isolated = executor is execute_registered_node
+    has_llm_workers = any(node.tool == "llm_agent" for node in nodes)
+    provider_policy = expected_provider
+    if process_isolated and has_llm_workers and provider_policy is None:
+        provider_policy = os.getenv("OLA_LLM_PROVIDER", "").strip().lower()
+    if provider_policy is not None and provider_policy not in {"openai", "ollama"}:
+        raise WorkflowPlanError("expected provider is outside the configured provider allowlist")
     slot_pool = None
     if process_isolated and any(node.tool == "llm_agent" for node in nodes):
         provider_slots = _bounded_integer_env(
@@ -329,6 +335,7 @@ def run_nina_workflow(*, tenant_id, requester_id, goal, allowed_tools, append,
             "planner": public_provenance,
             "commit": os.getenv("OLA_RUNTIME_COMMIT", "UNKNOWN"),
             "coordinator_pid": coordinator_pid,
+            "expected_provider": provider_policy,
         }
         if event["event"] == "workflow.planned" and isinstance(provenance.get("output"), str):
             payload["planner_output"] = provenance["output"]
