@@ -27,6 +27,8 @@ def test_worker_response_schema_is_strict_and_versioned():
         "decision", "findings", "unknowns", "recommendations"
     }
     assert NINA_WORKER_RESPONSE_SCHEMA["additionalProperties"] is False
+    assert "$defs" not in NINA_WORKER_RESPONSE_SCHEMA
+    assert "$ref" not in str(NINA_WORKER_RESPONSE_SCHEMA)
 
 
 def test_worker_response_accepts_valid_strict_json():
