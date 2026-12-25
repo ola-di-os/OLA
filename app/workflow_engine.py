@@ -87,7 +87,7 @@ class WorkflowEngine:
         self.max_workers = max_workers
         self.deadline_seconds = deadline_seconds
 
-    def run(self, nodes, execute, record=None, *, run_id=None):
+    def run(self, nodes, execute, record=None, *, run_id=None, completion_validator=None):
         """Execute a previously validated plan; record is a synchronous event sink.
 
         A persistence failure propagates instead of returning COMPLETED.
@@ -184,9 +184,34 @@ class WorkflowEngine:
         # Expired workflows must never schedule dependants or claim VERIFIED.
         if timed_out or time.monotonic() > deadline:
             failures.setdefault("workflow_deadline", "TimeoutError")
+
+        semantic_validation = None
+        if not failures and not pending and completion_validator is not None:
+            try:
+                semantic_validation = completion_validator(dict(results))
+                encoded_validation = json.dumps(
+                    semantic_validation, sort_keys=True, ensure_ascii=False
+                ).encode("utf-8")
+                if not isinstance(semantic_validation, dict) or len(encoded_validation) > 8192:
+                    raise ValueError("semantic validation report exceeds policy")
+                if semantic_validation.get("status") != "PASS":
+                    failures["semantic_validation"] = "SemanticValidationFailed"
+            except Exception as exc:
+                semantic_validation = {
+                    "status": "ERROR",
+                    "error_class": type(exc).__name__,
+                }
+                failures["semantic_validation"] = "SemanticValidatorFailed"
+
         status = "BLOCK" if failures or pending else "COMPLETED_UNVERIFIED"
-        record({"event": "workflow.failed" if status == "BLOCK" else "workflow.completed",
-                "run_id": run_id, "status": status, "completed": sorted(results),
-                "failed": failures, "skipped": sorted(pending)})
+        terminal_event = {
+            "event": "workflow.failed" if status == "BLOCK" else "workflow.completed",
+            "run_id": run_id, "status": status, "completed": sorted(results),
+            "failed": failures, "skipped": sorted(pending),
+        }
+        if semantic_validation is not None:
+            terminal_event["semantic_validation"] = semantic_validation
+        record(terminal_event)
         return {"run_id": run_id, "status": status, "results": results,
-                "failed": failures, "skipped": sorted(pending), "plan_digest": _digest(plan)}
+                "failed": failures, "skipped": sorted(pending), "plan_digest": _digest(plan),
+                "semantic_validation": semantic_validation}
