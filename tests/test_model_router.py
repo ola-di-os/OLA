@@ -1,0 +1,163 @@
+import json
+
+import httpx
+import pytest
+
+from app.model_router import resolve_model_route
+from app.agent_runtime import _invoke_llm
+
+
+def test_global_ollama_route_preserves_existing_environment_contract():
+    route = resolve_model_route("analyst", environ={
+        "OLA_LLM_PROVIDER": "ollama",
+        "OLA_LLM_MODEL": "qwen2.5:3b",
+        "OLA_LLM_TIMEOUT": "120",
+        "OLA_OLLAMA_NUM_PREDICT": "192",
+    })
+    assert route.provider == "ollama"
+    assert route.model == "qwen2.5:3b"
+    assert route.timeout_seconds == 120
+    assert route.num_predict == 192
+    assert route.route_id == "ollama:qwen2.5:3b:analyst"
+    assert len(route.route_config_digest) == 64
+
+
+def test_per_agent_route_overrides_global_provider_without_fallback():
+    config = {
+        "schema": "ola.model-routes/v1",
+        "routes": {
+            "security_reviewer": {
+                "provider": "openai",
+                "model": "gpt-review-model",
+                "timeout_seconds": 180,
+            }
+        },
+    }
+    route = resolve_model_route("security_reviewer", environ={
+        "OLA_LLM_PROVIDER": "ollama",
+        "OLA_LLM_MODEL": "qwen-default",
+        "OLA_MODEL_ROUTES_JSON": json.dumps(config),
+    })
+    assert route.provider == "openai"
+    assert route.model == "gpt-review-model"
+    assert route.timeout_seconds == 180
+    assert route.route_config_digest
+
+
+def test_invalid_route_config_fails_closed():
+    config = {
+        "schema": "ola.model-routes/v1",
+        "routes": {
+            "reviewer": {"provider": "unknown-provider", "model": "model-x"}
+        },
+    }
+    with pytest.raises(ValueError, match="unsupported model provider"):
+        resolve_model_route("reviewer", environ={
+            "OLA_MODEL_ROUTES_JSON": json.dumps(config),
+        })
+
+
+def test_route_rejects_unrecognized_fields_and_oversized_context():
+    config = {
+        "schema": "ola.model-routes/v1",
+        "routes": {"analyst": {"provider": "ollama", "model": "qwen", "base_url": "http://evil"}},
+    }
+    with pytest.raises(ValueError, match="unsupported fields"):
+        resolve_model_route("analyst", environ={"OLA_MODEL_ROUTES_JSON": json.dumps(config)})
+
+    with pytest.raises(ValueError, match="16 KiB"):
+        resolve_model_route("analyst", environ={"OLA_MODEL_ROUTES_JSON": " " * 16385})
+
+
+def test_agent_route_is_used_by_real_provider_adapter(monkeypatch):
+    config = {
+        "schema": "ola.model-routes/v1",
+        "routes": {
+            "security_reviewer": {
+                "provider": "openai",
+                "model": "gpt-review-model",
+                "timeout_seconds": 120,
+            }
+        },
+    }
+    monkeypatch.setenv("OLA_LLM_MODE", "required")
+    monkeypatch.setenv("OLA_LLM_PROVIDER", "ollama")
+    monkeypatch.setenv("OLA_LLM_MODEL", "qwen-default")
+    monkeypatch.setenv("OLA_MODEL_ROUTES_JSON", json.dumps(config))
+    monkeypatch.setenv("OPENAI_API_KEY", "test-only-key")
+    calls = []
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"id": "openai-routed-response", "output_text": "routed"}
+
+    monkeypatch.setattr(
+        httpx, "post",
+        lambda url, **kwargs: calls.append((url, kwargs)) or Response(),
+    )
+    result = _invoke_llm("security_reviewer", "Review the evidence.", {})
+
+    assert calls[0][0] == "https://api.openai.com/v1/responses"
+    assert calls[0][1]["json"]["model"] == "gpt-review-model"
+    assert calls[0][1]["timeout"].read == 120
+    assert result["provider"] == "openai"
+    assert result["model"] == "gpt-review-model"
+    assert result["route_id"] == "openai:gpt-review-model:security_reviewer"
+    assert len(result["route_config_digest"]) == 64
+
+
+def test_openai_and_ollama_receive_strict_response_schema(monkeypatch):
+    schema = {
+        "type": "object",
+        "properties": {"decision": {"type": "string", "enum": ["PASS", "FAIL"]}},
+        "required": ["decision"],
+        "additionalProperties": False,
+    }
+    calls = []
+
+    class OpenAIResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"id": "schema-openai", "output_text": '{"decision":"PASS"}'}
+
+    monkeypatch.setenv("OLA_LLM_MODE", "required")
+    monkeypatch.setenv("OLA_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("OLA_LLM_MODEL", "gpt-schema-test")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-only-key")
+    monkeypatch.delenv("OLA_MODEL_ROUTES_JSON", raising=False)
+    monkeypatch.setattr(
+        httpx, "post",
+        lambda url, **kwargs: calls.append((url, kwargs)) or OpenAIResponse(),
+    )
+    _invoke_llm("analyst", "Assess the control.", {"response_schema": schema})
+    assert calls[-1][1]["json"]["text"]["format"] == {
+        "type": "json_schema",
+        "name": "ola_nina_worker_response",
+        "strict": True,
+        "schema": schema,
+    }
+
+    class OllamaResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {
+                "message": {"content": '{"decision":"PASS"}'},
+                "created_at": "2026-12-25T18:00:00Z",
+            }
+
+    monkeypatch.setenv("OLA_LLM_PROVIDER", "ollama")
+    monkeypatch.setenv("OLA_LLM_MODEL", "qwen-schema-test")
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
+    monkeypatch.setattr(
+        httpx, "post",
+        lambda url, **kwargs: calls.append((url, kwargs)) or OllamaResponse(),
+    )
+    _invoke_llm("analyst", "Assess the control.", {"response_schema": schema})
+    assert calls[-1][1]["json"]["format"] == schema
