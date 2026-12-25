@@ -73,10 +73,48 @@ def _normalise(value: Any) -> str:
 
 
 def _protocol_state(text: str, version: str, state: str) -> bool:
-    return re.search(
-        rf"tls\s*{re.escape(version)}[^.!?]{{0,80}}\b{re.escape(state)}\b",
-        text,
-    ) is not None
+    """Bind enabled/disabled to the explicit protocol version, not a neighbour."""
+    for clause in re.split(r"[;.!?]", text):
+        mentions = list(re.finditer(r"tls\s*1\.(?:0|1|2|3)\b", clause))
+        if not mentions:
+            continue
+        statuses = list(re.finditer(r"\b(enabled|disabled)\b", clause))
+        if len(statuses) == 1 and statuses[0].group(1) == state:
+            return any(
+                re.search(rf"tls\s*1\.{re.escape(version)}\b", clause[m.start():m.end()])
+                for m in mentions
+            )
+        for index, mention in enumerate(mentions):
+            version_match = re.match(r"tls\s*1\.(0|1|2|3)\b", mention.group(0))
+            if version_match is None or version_match.group(1) != version:
+                continue
+            right = mentions[index + 1].start() if index + 1 < len(mentions) else len(clause)
+            local = clause[mention.end():right]
+            if re.search(rf"\b{re.escape(state)}\b", local):
+                return True
+    return False
+
+
+def _explicitly_unknown_near(text: str, term_pattern: str) -> bool:
+    markers = (
+        "unverified", "not verified", "not evidenced", "no evidence",
+        "not provided", "not tested", "unknown", "missing", "not measured",
+        "not established",
+    )
+    for match in re.finditer(term_pattern, text):
+        window = text[max(0, match.start() - 100):min(len(text), match.end() + 100)]
+        if any(marker in window for marker in markers):
+            return True
+    return False
+
+
+def _explicitly_unconfirmed_near(text: str, term_pattern: str) -> bool:
+    markers = ("no ", "not ", "unconfirmed", "not confirmed", "unknown", "not configured", "not enabled")
+    for match in re.finditer(term_pattern, text):
+        window = text[max(0, match.start() - 80):min(len(text), match.end() + 80)]
+        if any(marker in window for marker in markers):
+            return True
+    return False
 
 
 def validate_six_worker_semantics(results: dict[str, Any]) -> dict[str, Any]:
@@ -114,7 +152,9 @@ def validate_six_worker_semantics(results: dict[str, Any]) -> dict[str, Any]:
                     "not expired", "has not expired", "not yet expired",
                 )),
                 "renewal_risk_not_passed": decision in {"CONDITIONAL", "FAIL"},
-                "auto_renewal_unconfirmed": "auto renewal" in text,
+                "auto_renewal_unconfirmed": _explicitly_unconfirmed_near(
+                    text, r"auto\s*renew(?:al|als)?"
+                ),
             }
         elif node_id == "tls_protocol_posture":
             compact = text.replace(" ", "")
@@ -129,22 +169,33 @@ def validate_six_worker_semantics(results: dict[str, Any]) -> dict[str, Any]:
             }
         elif node_id == "tls_missing_evidence":
             assertions = {
-                "cipher_suites_unverified": "cipher" in text,
-                "mtls_unverified": "mtls" in text or "mutual tls" in text,
-                "chain_or_ocsp_unverified": "ocsp" in text and (
-                    "chain" in text or "certificate" in text
+                "cipher_suites_unverified": _explicitly_unknown_near(
+                    text, r"cipher suites?"
                 ),
-                "key_rotation_unverified": "key rotation" in text,
-                "external_scan_unverified": "external tls scan" in text or "tls scan" in text,
+                "mtls_unverified": _explicitly_unknown_near(
+                    text, r"(?:m\s*tls|mutual tls)"
+                ),
+                "certificate_chain_unverified": _explicitly_unknown_near(
+                    text, r"certificate chain|chain validation"
+                ),
+                "ocsp_unverified": _explicitly_unknown_near(text, r"ocsp"),
+                "key_rotation_unverified": _explicitly_unknown_near(
+                    text, r"key rotation"
+                ),
+                "external_scan_unverified": _explicitly_unknown_near(
+                    text, r"external tls scan|tls scan"
+                ),
                 "unknown_not_pass": decision in {"CONDITIONAL", "FAIL", "UNKNOWN"},
             }
         elif node_id == "backup_failure_domain":
             assertions = {
                 "same_account": "same account" in text,
                 "same_region": "same region" in text,
-                "immutable_copy_gap": "immutable" in text,
-                "offline_copy_gap": "offline" in text,
-                "cross_region_copy_gap": "cross region" in text,
+                "immutable_copy_gap": _explicitly_unknown_near(text, r"immutable"),
+                "offline_copy_gap": _explicitly_unknown_near(text, r"offline"),
+                "cross_region_copy_gap": _explicitly_unknown_near(
+                    text, r"cross region"
+                ),
                 "shared_failure_domain_rejected": decision in {"FAIL", "CONDITIONAL"},
             }
         elif node_id == "backup_restore_test":
@@ -161,7 +212,10 @@ def validate_six_worker_semantics(results: dict[str, Any]) -> dict[str, Any]:
             assertions = {
                 "rpo_24_hours": "rpo" in text and "24" in text and "hour" in text,
                 "rto_4_hours": "rto" in text and "4" in text and "hour" in text,
-                "neither_target_demonstrated": "not demonstrated" in text or "cannot be verified" in text,
+                "neither_target_demonstrated": (
+                    "neither" in text and "rpo" in text and "rto" in text
+                    and ("demonstrated" in text or "verified" in text)
+                ) or text.count("not demonstrated") >= 2,
                 "full_system_restore_measurement": "full system" in text and (
                     "measured" in text or "duration" in text
                 ),
