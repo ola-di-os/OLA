@@ -117,6 +117,7 @@ def test_openai_worker_uses_responses_json_schema_format():
     payload = post.call_args.kwargs["json"]
     assert post.call_args.args[0] == "https://api.openai.com/v1/responses"
     assert payload["max_output_tokens"] == 768
+    assert payload["store"] is False
     assert payload["text"]["format"] == {
         "type": "json_schema",
         "name": "nina_worker_response",
@@ -179,6 +180,7 @@ def test_openai_planner_uses_the_same_nina_dag_schema_as_ollama():
         "schema": schema,
     }
     assert payload["max_output_tokens"] == 768
+    assert payload["store"] is False
     assert result["response_id"] == "openai-planner-response-1"
 
 
