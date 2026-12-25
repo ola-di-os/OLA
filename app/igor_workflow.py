@@ -353,7 +353,7 @@ def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
                                         (endpoint["scheme"] == "http" and loopback)
                                         or (
                                             endpoint["scheme"] == "https"
-                                            and (loopback or host in allowed_hosts)
+                                            and (loopback or (host in allowed_hosts and endpoint.get("port") in {None, 443}))
                                         )
                                     )
                                 )
