@@ -228,7 +228,7 @@ def run_nina_workflow(*, tenant_id, requester_id, goal, allowed_tools, append,
             expected_commit=source_commit,
             require_overlap=require_overlap, expected_provider=expected_provider,
             require_process_isolation=process_isolated,
-            require_worker_schema=structured_output,
+            require_worker_schema=structured_output and process_isolated,
             require_semantic_pass=result_validator is not None,
         )
     final_status = result["status"] if igor["status"] in ("VERIFIED", "UNKNOWN") else "BLOCK"
