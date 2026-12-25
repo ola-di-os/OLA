@@ -31,6 +31,10 @@ def proof():
                     "scheme": "http", "host": "127.0.0.1",
                     "port": 11434, "path": "",
                 },
+                "endpoint_policy": {
+                    "kind": "ollama-loopback-or-https-allowlist",
+                    "allowed_hosts": [],
+                },
             }
             route_digest = hashlib.sha256(json.dumps(
                 route_config, sort_keys=True, ensure_ascii=False,
@@ -188,6 +192,10 @@ def six_semantic_proof(*, include_semantic=True):
             "endpoint": {
                 "scheme": "http", "host": "127.0.0.1",
                 "port": 11434, "path": "",
+            },
+            "endpoint_policy": {
+                "kind": "ollama-loopback-or-https-allowlist",
+                "allowed_hosts": [],
             },
         }
         route_digest = hashlib.sha256(json.dumps(
