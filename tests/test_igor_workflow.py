@@ -418,3 +418,78 @@ def test_independent_igor_blocks_missing_semantic_pass_even_when_worker_pids_val
                    require_process_isolation=True, require_worker_schema=True,
                    require_semantic_pass=True)
     assert report["status"] == "BLOCK", report
+
+
+def _process_isolated_six_events():
+    import hashlib
+
+    events = [json.loads(row["payload_json"]) for row in six_semantic_proof()]
+    plan = next(event for event in events if event["event"] == "workflow.planned")
+    plan["coordinator_pid"] = 1000
+    completed = [event for event in events if event["event"] == "task.completed"]
+    for index, event in enumerate(completed, start=1):
+        event.update({
+            "worker_pid": 2000 + index,
+            "worker_parent_pid": 1000,
+            "execution_boundary": "subprocess",
+            "exit_code": 0,
+            "stderr_sha256": hashlib.sha256(b"").hexdigest(),
+            "stderr_excerpt": "",
+        })
+    return events
+
+
+def _refresh_output_and_chain(events):
+    import hashlib
+
+    for event in events:
+        if event.get("event") == "task.completed":
+            material = json.dumps(
+                event["output"], sort_keys=True, ensure_ascii=False, separators=(",", ":")
+            ).encode("utf-8")
+            event["output_digest"] = hashlib.sha256(material).hexdigest()
+    return rehash(events)
+
+
+def test_igor_blocks_route_manifest_mutation_even_after_valid_chain_rehash():
+    events = _process_isolated_six_events()
+    completed = next(event for event in events if event["event"] == "task.completed")
+    completed["output"]["route_config"]["model"] = "attacker-substituted-model"
+    report = check(
+        _refresh_output_and_chain(events),
+        require_overlap=True,
+        require_process_isolation=True,
+        require_worker_schema=True,
+        require_semantic_pass=True,
+    )
+    assert report["status"] == "BLOCK"
+    assert "route manifest digest" in report["reason"]
+
+
+def test_igor_blocks_raw_model_response_mutation_even_after_valid_chain_rehash():
+    events = _process_isolated_six_events()
+    completed = next(event for event in events if event["event"] == "task.completed")
+    completed["output"]["raw_output"] += " manipulated"
+    report = check(
+        _refresh_output_and_chain(events),
+        require_overlap=True,
+        require_process_isolation=True,
+        require_worker_schema=True,
+        require_semantic_pass=True,
+    )
+    assert report["status"] == "BLOCK"
+    assert "raw model response digest" in report["reason"]
+
+
+def test_igor_blocks_missing_ollama_model_digest_at_six_worker_gate():
+    events = _process_isolated_six_events()
+    report = check(
+        _refresh_output_and_chain(events),
+        require_overlap=True,
+        require_process_isolation=True,
+        require_worker_schema=True,
+        require_semantic_pass=True,
+        require_model_digest=True,
+    )
+    assert report["status"] == "BLOCK"
+    assert "model digest" in report["reason"]
