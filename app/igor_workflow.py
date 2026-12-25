@@ -298,6 +298,9 @@ def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
                         raw_output = output.get("raw_output")
                         provider_name = output.get("provider")
                         model_name = output.get("model")
+                        served_model = output.get("served_model")
+                        if not isinstance(served_model, str) or not served_model.strip():
+                            return _result("BLOCK", "provider-reported model revision is missing")
                         if not isinstance(route_id, str) or route_id != (
                                 f"{provider_name}:{model_name}:{nid}"):
                             return _result("BLOCK", "model route identity missing or inconsistent")
