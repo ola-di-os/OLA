@@ -133,6 +133,7 @@ def main() -> int:
         checks = {
             "fresh_process": os.getpid() != os.getppid(),
             "verifier_distinct_from_coordinator": os.getpid() != coordinator_pid,
+            "verifier_not_a_worker_process": os.getpid() not in set(worker_pids),
             "report_verified": report.get("status") == "VERIFIED",
             "coordinator_matches_evidence": report.get("coordinator_pid") == coordinator_pid,
             "exact_six_distinct_worker_pids": (
