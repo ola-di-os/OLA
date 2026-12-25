@@ -69,6 +69,8 @@ def model_plan(goal, tools, *, independent_only=False):
             "provider": response["provider"], "model": response["model"],
             "response_id": response["response_id"],
             "prompt_digest": response.get("prompt_digest"),
+            "route_id": response.get("route_id"),
+            "route_config_digest": response.get("route_config_digest"),
             "attempts": attempt,
         }
     raise WorkflowPlanError(f"planner output invalid after 3 attempts: {rejection}")
@@ -208,6 +210,7 @@ def run_nina_workflow(*, tenant_id, requester_id, goal, allowed_tools, append,
             expected_commit=source_commit,
             require_overlap=require_overlap, expected_provider=expected_provider,
             require_process_isolation=process_isolated,
+            require_worker_schema=structured_output,
         )
     final_status = result["status"] if igor["status"] in ("VERIFIED", "UNKNOWN") else "BLOCK"
     return {**result, "status": final_status, "tenant_id": tenant_id, "planner": provenance,
