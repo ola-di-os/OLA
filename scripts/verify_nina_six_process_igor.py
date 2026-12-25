@@ -23,6 +23,7 @@ def main() -> int:
         tenant_id = data["tenant_id"]
         run_id = data["run_id"]
         expected_commit = data["expected_commit"]
+        expected_provider = data["expected_provider"]
         coordinator_pid = data["coordinator_pid"]
 
         report = verify_dag_records(
@@ -31,7 +32,7 @@ def main() -> int:
             run_id=run_id,
             expected_commit=expected_commit,
             require_overlap=True,
-            expected_provider=None,
+            expected_provider=expected_provider,
             require_process_isolation=True,
             require_worker_schema=True,
             require_semantic_pass=True,
@@ -54,7 +55,7 @@ def main() -> int:
                 run_id=run_id,
                 expected_commit=expected_commit,
                 require_overlap=True,
-                expected_provider=None,
+                expected_provider=expected_provider,
                 require_process_isolation=True,
                 require_worker_schema=True,
                 require_semantic_pass=True,
