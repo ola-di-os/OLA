@@ -89,13 +89,32 @@ def execute_registered_node(node, deps, workflow_context=None):
         value = json.dumps(deps, sort_keys=True) if deps else node.task
         return _mcp_tool_call("sha256", {"value": value})
     if node.tool == "llm_agent":
-        from .agent_runtime import _invoke_llm
+        from .agent_runtime import _digest, _invoke_llm
+        structured_output = workflow_context.get("structured_output", True)
+        if structured_output:
+            from .nina_contracts import (
+                NINA_WORKER_RESPONSE_SCHEMA,
+                NINA_WORKER_RESPONSE_SCHEMA_ID,
+                validate_nina_worker_response,
+            )
+            context["response_schema"] = NINA_WORKER_RESPONSE_SCHEMA
+            context["response_schema_id"] = NINA_WORKER_RESPONSE_SCHEMA_ID
         response = _invoke_llm(node.id, node.task, context)
         if (not response or response.get("invocation_type") != "real_llm"
                 or not response.get("response_id") or not response.get("output")):
             raise WorkflowPlanError("real subagent execution and response provenance required")
-        return {"output": response["output"], "provider": response["provider"],
-                "model": response["model"], "response_id": response["response_id"]}
+        output = response["output"]
+        result = {
+            "output": validate_nina_worker_response(output) if structured_output else output,
+            "provider": response["provider"],
+            "model": response["model"],
+            "response_id": response["response_id"],
+            "route_id": response.get("route_id", f"{response['provider']}:{response['model']}:{node.id}"),
+            "route_config_digest": response.get("route_config_digest"),
+            "response_schema_id": NINA_WORKER_RESPONSE_SCHEMA_ID if structured_output else None,
+            "raw_output_sha256": _digest(output),
+        }
+        return result
     raise WorkflowPlanError("tool not permitted by workflow executor")
 
 
@@ -103,7 +122,7 @@ def run_nina_workflow(*, tenant_id, requester_id, goal, allowed_tools, append,
                       planner=model_plan, executor=execute_registered_node,
                       fetch_records=None, require_overlap=False, expected_provider=None,
                       max_workers=6, worker_timeout_seconds=600,
-                      workflow_deadline_seconds=1800):
+                      workflow_deadline_seconds=1800, structured_output=True):
     # The route checks NINA policy before calling this service. Defence in depth.
     supported = {"safe_expression", "local_mcp_tool_registry.sha256", "llm_agent"}
     if (not isinstance(allowed_tools, (list, tuple))
@@ -140,6 +159,8 @@ def run_nina_workflow(*, tenant_id, requester_id, goal, allowed_tools, append,
             raise RuntimeError("evidence write was not confirmed")
         evidence_ids.append(saved["id"])
 
+    if not isinstance(structured_output, bool):
+        raise WorkflowPlanError("structured_output must be a boolean")
     if (not isinstance(max_workers, int) or isinstance(max_workers, bool)
             or not 1 <= max_workers <= 6):
         raise WorkflowPlanError("max_workers must be between 1 and 6")
@@ -162,6 +183,7 @@ def run_nina_workflow(*, tenant_id, requester_id, goal, allowed_tools, append,
             "allowed_tools": list(allowed_tools),
             "source_commit": source_commit,
             "planner_provenance": provenance,
+            "structured_output": structured_output,
         }
 
         def run_isolated(node, deps):
