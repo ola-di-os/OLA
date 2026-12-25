@@ -304,6 +304,8 @@ def _invoke_llm(agent, task, context):
                 {"role": "user", "content": prompt},
             ],
         }
+        if route.max_output_tokens is not None:
+            payload["max_output_tokens"] = route.max_output_tokens
         if response_schema is not None:
             payload["text"] = {
                 "format": {
