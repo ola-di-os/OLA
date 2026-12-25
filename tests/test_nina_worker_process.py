@@ -23,7 +23,11 @@ def test_ollama_read_timeout_honors_configured_120_seconds(monkeypatch):
             pass
 
         def json(self):
-            return {"message": {"content": "answer"}, "id": "ollama-timeout-test"}
+            return {
+                "message": {"content": "answer"},
+                "id": "ollama-timeout-test",
+                "created_at": "2026-12-25T18:00:00Z",
+            }
 
     monkeypatch.setattr(
         httpx, "post",
@@ -80,7 +84,22 @@ def test_invalid_llm_timeout_is_rejected_before_provider_call(monkeypatch):
     monkeypatch.setenv("OLA_LLM_MODEL", "qwen2.5:0.5b-instruct")
     monkeypatch.setenv("OLA_LLM_TIMEOUT", "301")
     calls = []
-    monkeypatch.setattr(httpx, "post", lambda *args, **kwargs: calls.append(args))
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {
+                "message": {"content": "answer"},
+                "id": "ollama-invalid-timeout",
+                "created_at": "2026-12-25T18:00:00Z",
+            }
+
+    monkeypatch.setattr(
+        httpx, "post",
+        lambda *args, **kwargs: calls.append(args) or Response(),
+    )
 
     with pytest.raises(ValueError, match="OLA_LLM_TIMEOUT"):
         _invoke_llm("analyst", "Analyse the supplied evidence.", {})
