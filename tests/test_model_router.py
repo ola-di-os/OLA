@@ -30,6 +30,7 @@ def test_per_agent_route_overrides_global_provider_without_fallback():
                 "provider": "openai",
                 "model": "gpt-review-model",
                 "timeout_seconds": 180,
+                "max_output_tokens": 1024,
             }
         },
     }
@@ -103,6 +104,7 @@ def test_agent_route_is_used_by_real_provider_adapter(monkeypatch):
     assert calls[0][0] == "https://api.openai.com/v1/responses"
     assert calls[0][1]["json"]["model"] == "gpt-review-model"
     assert calls[0][1]["timeout"].read == 120
+    assert calls[0][1]["json"]["max_output_tokens"] == 1024
     assert result["provider"] == "openai"
     assert result["model"] == "gpt-review-model"
     assert result["route_id"] == "openai:gpt-review-model:security_reviewer"
@@ -298,4 +300,41 @@ def test_router_blocks_nonstandard_remote_ollama_https_port():
             "OLA_LLM_MODEL": "qwen2.5:3b",
             "OLLAMA_BASE_URL": "https://ollama.example:11434",
             "OLA_OLLAMA_ALLOWED_HOSTS": "ollama.example",
+        })
+
+
+def test_ollama_generation_budget_does_not_leak_into_openai_route():
+    route = resolve_model_route("reviewer", environ={
+        "OLA_LLM_PROVIDER": "openai",
+        "OLA_LLM_MODEL": "gpt-review-model",
+        "OLA_OLLAMA_NUM_PREDICT": "192",
+        "OLA_OLLAMA_NUM_CTX": "4096",
+    })
+    assert route.num_predict is None
+    assert route.num_ctx is None
+    assert route.max_output_tokens is None
+
+
+def test_provider_specific_budgets_are_mutually_exclusive():
+    with pytest.raises(ValueError, match="only valid for Ollama"):
+        resolve_model_route("reviewer", environ={
+            "OLA_MODEL_ROUTES_JSON": json.dumps({
+                "schema": "ola.model-routes/v1",
+                "routes": {"reviewer": {
+                    "provider": "openai",
+                    "model": "gpt-review-model",
+                    "num_predict": 192,
+                }},
+            })
+        })
+    with pytest.raises(ValueError, match="only valid for OpenAI"):
+        resolve_model_route("analyst", environ={
+            "OLA_MODEL_ROUTES_JSON": json.dumps({
+                "schema": "ola.model-routes/v1",
+                "routes": {"analyst": {
+                    "provider": "ollama",
+                    "model": "qwen2.5:3b",
+                    "max_output_tokens": 1024,
+                }},
+            })
         })
