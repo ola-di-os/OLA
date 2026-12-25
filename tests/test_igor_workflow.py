@@ -1,7 +1,7 @@
 import json
 
 from app.hashchain import canonical_json, compute_record_hash, compute_record_hash_v2, sealed_payload_json, EVIDENCE_META_KEY
-from app.igor_workflow import verify_dag_records
+from app.igor_workflow import verify_dag_records, _hash
 from app.workflow_engine import WorkflowEngine, validate_plan
 import threading
 
