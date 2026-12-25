@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -15,13 +15,16 @@ class NinaFinding(BaseModel):
     risk: str = Field(min_length=1, max_length=2000)
 
 
+WorkerText = Annotated[str, Field(min_length=1, max_length=2000)]
+
+
 class NinaWorkerResponse(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     decision: Literal["PASS", "CONDITIONAL", "FAIL", "UNKNOWN"]
-    findings: list[NinaFinding] = Field(max_length=32)
-    unknowns: list[str] = Field(max_length=32)
-    recommendations: list[str] = Field(max_length=32)
+    findings: list[NinaFinding] = Field(min_length=1, max_length=32)
+    unknowns: list[WorkerText] = Field(min_length=1, max_length=32)
+    recommendations: list[WorkerText] = Field(min_length=1, max_length=32)
 
 
 # Keep the wire contract in the portable JSON Schema subset shared by OpenAI
@@ -36,6 +39,7 @@ NINA_WORKER_RESPONSE_SCHEMA = {
         },
         "findings": {
             "type": "array",
+            "minItems": 1,
             "maxItems": 32,
             "items": {
                 "type": "object",
@@ -53,13 +57,15 @@ NINA_WORKER_RESPONSE_SCHEMA = {
         },
         "unknowns": {
             "type": "array",
+            "minItems": 1,
             "maxItems": 32,
-            "items": {"type": "string"},
+            "items": {"type": "string", "minLength": 1, "maxLength": 2000},
         },
         "recommendations": {
             "type": "array",
+            "minItems": 1,
             "maxItems": 32,
-            "items": {"type": "string"},
+            "items": {"type": "string", "minLength": 1, "maxLength": 2000},
         },
     },
     "required": ["decision", "findings", "unknowns", "recommendations"],
