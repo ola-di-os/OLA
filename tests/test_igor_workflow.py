@@ -36,7 +36,8 @@ def proof():
         return "4"
     WorkflowEngine(max_workers=2).run(nodes, execute,
         lambda event: events.append({**event, "requester_id": "person1",
-                                     "planner": {"response_id": "p1"}, "commit": "expected"}),
+                                     "planner": {"response_id": "p1"}, "commit": "expected",
+                                     "expected_provider": None}),
         run_id="run1")
     return rehash(events)
 
@@ -108,6 +109,7 @@ def process_proof():
             **event, "requester_id": "requester",
             "planner": {"response_id": "plan"},
             "commit": "expected", "coordinator_pid": coordinator_pid,
+            "expected_provider": "ollama",
         }),
         run_id="process-run",
     )
