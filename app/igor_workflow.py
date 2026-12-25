@@ -19,7 +19,8 @@ def _result(status, reason, **kw):
 
 
 def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
-                       require_overlap=False, expected_provider=None):
+                       require_overlap=False, expected_provider=None,
+                       require_process_isolation=False):
     if not records:
         return _result("UNKNOWN", "no tenant evidence")
     try:
@@ -52,6 +53,13 @@ def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
         if not isinstance(plan, list) or not 1 <= len(plan) <= 16 or _hash(plan) != plan_event.get("plan_digest"):
             return _result("BLOCK", "invalid plan digest or size")
         nodes = {}
+        coordinator_pid = plan_event.get("coordinator_pid")
+        if require_process_isolation and (
+            not isinstance(coordinator_pid, int)
+            or isinstance(coordinator_pid, bool)
+            or coordinator_pid <= 0
+        ):
+            return _result("BLOCK", "coordinator process identity missing")
         for node in plan:
             if not isinstance(node, dict) or set(node) != {"id", "tool", "task", "needs"}:
                 return _result("BLOCK", "malformed DAG node")
@@ -66,6 +74,7 @@ def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
         if any(dep not in nodes or dep == nid for nid, node in nodes.items() for dep in node["needs"]):
             return _result("BLOCK", "unresolvable dependencies")
         starts, finishes, response_ids = {}, {}, set()
+        worker_pids = set()
         terminal = None
         for index, event in enumerate(relevant):
             if event.get("requester_id") != plan_event.get("requester_id"):
@@ -111,6 +120,26 @@ def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
                     if output["response_id"] in response_ids:
                         return _result("BLOCK", "duplicate LLM response ID")
                     response_ids.add(output["response_id"])
+                if require_process_isolation:
+                    pid = event.get("worker_pid")
+                    parent_pid = event.get("worker_parent_pid")
+                    if (not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0
+                            or pid == coordinator_pid or pid in worker_pids):
+                        return _result("BLOCK", "worker PID missing, reused or equals coordinator")
+                    if parent_pid != coordinator_pid:
+                        return _result("BLOCK", "worker parent PID mismatch")
+                    if event.get("execution_boundary") != "subprocess":
+                        return _result("BLOCK", "worker did not cross subprocess boundary")
+                    if event.get("exit_code") != 0:
+                        return _result("BLOCK", "worker process exit code is not zero")
+                    stderr_hash = event.get("stderr_sha256")
+                    if (not isinstance(stderr_hash, str) or len(stderr_hash) != 64
+                            or any(ch not in "0123456789abcdef" for ch in stderr_hash)):
+                        return _result("BLOCK", "worker stderr digest missing or malformed")
+                    stderr_excerpt = event.get("stderr_excerpt")
+                    if not isinstance(stderr_excerpt, str) or len(stderr_excerpt) > 2048:
+                        return _result("BLOCK", "worker stderr excerpt exceeds policy")
+                    worker_pids.add(pid)
                 finishes[nid] = event
             elif kind in ("workflow.completed", "workflow.failed"):
                 if index != len(relevant) - 1:
@@ -137,13 +166,19 @@ def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
         if require_overlap and overlap <= 0:
             return _result("BLOCK", "real LLM execution intervals did not overlap", overlap_ns=overlap)
         chain_tip = records[-1]["record_hash"]
+        if require_process_isolation and len(worker_pids) != len(nodes):
+            return _result("BLOCK", "not every workflow node has a distinct worker process")
+        chain_tip = records[-1]["record_hash"]
         report_digest = _hash({"tenant_id": tenant_id, "run_id": run_id, "chain_tip": chain_tip,
                                "plan_digest": plan_event["plan_digest"], "completed": sorted(finishes),
-                               "overlap_ns": overlap})
-        return _result("VERIFIED", "captured DAG events and full tenant chain consistent",
+                               "overlap_ns": overlap, "worker_pids": sorted(worker_pids)})
+        return _result("VERIFIED", "captured DAG events, worker identities and full tenant chain consistent",
                        verified_nodes=len(finishes), evidence_count=len(relevant),
                        chain_tip=chain_tip, plan_digest=plan_event["plan_digest"],
-                       overlap_ns=overlap, report_digest=report_digest,
+                       overlap_ns=overlap, worker_pids=sorted(worker_pids),
+                       worker_process_count=len(worker_pids),
+                       coordinator_pid=coordinator_pid if require_process_isolation else None,
+                       report_digest=report_digest,
                        trust_scope="LOCAL_HASH_CHAIN_AND_CAPTURED_RUNTIME_EVENTS")
     except (TypeError, KeyError, ValueError, IndexError, AttributeError, OverflowError):
         return _result("BLOCK", "malformed evidence")
