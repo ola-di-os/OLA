@@ -3,6 +3,7 @@ import json
 from app.hashchain import canonical_json, compute_record_hash, compute_record_hash_v2, sealed_payload_json, EVIDENCE_META_KEY
 from app.igor_workflow import verify_dag_records
 from app.workflow_engine import WorkflowEngine, validate_plan
+import threading
 
 
 def proof():
@@ -12,9 +13,12 @@ def proof():
         {"id": "beta", "tool": "llm_agent", "task": "two", "needs": []},
         {"id": "join", "tool": "safe_expression", "task": "2+2", "needs": ["alpha", "beta"]},
     ]}, allowed_tools={"llm_agent", "safe_expression"})
+    barrier = threading.Barrier(2, timeout=2)
+
     def execute(node, deps):
         if node.tool == "llm_agent":
             import hashlib
+            barrier.wait()
             return {
                 "output": node.id, "provider": "ollama", "model": "qwen",
                 "response_id": node.id,
@@ -24,10 +28,33 @@ def proof():
                 "response_schema_id": "ola.nina-worker-response/v1",
             }
         return "4"
-    WorkflowEngine(max_workers=2).run(nodes, execute,
-        lambda event: events.append({**event, "requester_id": "person1",
-                                     "planner": {"response_id": "p1"}, "commit": "expected"}),
-        run_id="run1")
+
+    worker_context = {
+        "tenant_id": "tenant",
+        "requester_id": "person1",
+        "workflow_goal": "independent process verification fixture",
+        "allowed_tools": ["llm_agent", "safe_expression"],
+        "source_commit": "expected",
+        "planner_provenance": {"response_id": "p1"},
+        "structured_output": True,
+        "mission_plan": [
+            {"id": node.id, "tool": node.tool, "task": node.task, "needs": list(node.needs)}
+            for node in nodes
+        ],
+        "mission_node_count": len(nodes),
+    }
+
+    def record(event):
+        payload = {**event, "requester_id": "person1",
+                   "planner": {"response_id": "p1"}, "commit": "expected"}
+        if event["event"] == "workflow.planned":
+            payload["worker_context"] = worker_context
+            payload["worker_context_digest"] = _hash(worker_context)
+        events.append(payload)
+
+    WorkflowEngine(max_workers=2).run(
+        nodes, execute, record, run_id="run1", worker_context=worker_context
+    )
     return rehash(events)
 
 
@@ -139,8 +166,10 @@ def test_independent_igor_requires_distinct_child_processes_when_requested():
     plan = next(event for event in events if event["event"] == "workflow.planned")
     plan["coordinator_pid"] = 1000
     completed = [event for event in events if event["event"] == "task.completed"]
+    starts = {event["node_id"]: event for event in events if event["event"] == "task.started"}
     for index, event in enumerate(completed, start=1):
         event.update({
+            "worker_context_digest": starts[event["node_id"]]["worker_context_digest"],
             "worker_pid": 2000 + index,
             "worker_parent_pid": 1000,
             "execution_boundary": "subprocess",
@@ -190,8 +219,10 @@ def test_independent_igor_requires_six_or_node_count_distinct_processes_and_sema
         "checks": {},
     }
     completed = [event for event in events if event["event"] == "task.completed"]
+    starts = {event["node_id"]: event for event in events if event["event"] == "task.started"}
     for index, event in enumerate(completed, start=1):
         event.update({
+            "worker_context_digest": starts[event["node_id"]]["worker_context_digest"],
             "worker_pid": 2000 + index,
             "worker_parent_pid": 1000,
             "execution_boundary": "subprocess",
