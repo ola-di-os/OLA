@@ -1,5 +1,6 @@
 from app.api_key_hashing import api_key_fingerprint
 import hashlib
+import json
 import uuid
 
 from fastapi.testclient import TestClient
@@ -68,7 +69,7 @@ def test_human_gate_rejects_wrong_report_digest(monkeypatch):
 def test_independent_report_can_reverify_after_human_approval(monkeypatch):
     from sqlalchemy import select
     from app.models import ApiKey
-    from app.igor_workflow import verify_dag_records
+    from app.igor_workflow import verify_dag_records_fresh
     keys, _, result = setup_workflow(monkeypatch)
     report = result["igor"]
     decision = approval_request(keys[1], result["run_id"], report["chain_tip"], report["report_digest"])
@@ -78,8 +79,8 @@ def test_independent_report_can_reverify_after_human_approval(monkeypatch):
         row = db.scalar(select(ApiKey).where(ApiKey.key_hash == key_hash))
         tenant_id = row.tenant_id
     evidence = read_tenant_evidence(tenant_id)
-    repeated_report = verify_dag_records(evidence, tenant_id=tenant_id,
-                                         run_id=result["run_id"], expected_commit="verified-unit-commit")
+    repeated_report = verify_dag_records_fresh(evidence, tenant_id=tenant_id,
+                                               run_id=result["run_id"], expected_commit="verified-unit-commit")
     assert repeated_report["status"] == "VERIFIED", repeated_report
 
 
@@ -115,7 +116,7 @@ def test_approval_verification_does_not_hold_database_writer_lock(monkeypatch):
     import app.nina_workflow_gate as workflow_gate
     from app.database import DB_PATH
     keys, identities, result = setup_workflow(monkeypatch)
-    original = workflow_gate.verify_dag_records
+    original = workflow_gate.verify_dag_records_fresh
     observed = []
     def checked(*args, **kwargs):
         with sqlite3.connect(DB_PATH, timeout=0.05) as other_connection:
@@ -123,11 +124,86 @@ def test_approval_verification_does_not_hold_database_writer_lock(monkeypatch):
             other_connection.rollback()
         observed.append("independent read completed without writer lock")
         return original(*args, **kwargs)
-    monkeypatch.setattr(workflow_gate, "verify_dag_records", checked)
+    monkeypatch.setattr(workflow_gate, "verify_dag_records_fresh", checked)
     response = approval_request(keys[1], result["run_id"],
         result["igor"]["chain_tip"], result["igor"]["report_digest"])
     assert response.status_code == 200, response.text
     assert observed == ["independent read completed without writer lock"]
+
+
+def test_human_gate_preserves_six_process_overlap_requirements(monkeypatch):
+    import json
+    from app.nina_workflow_gate import approve_workflow
+
+    monkeypatch.setenv("OLA_RUNTIME_COMMIT", "verified-unit-commit")
+    tenant = str(uuid.uuid4())
+    requester_id, approver_id = str(uuid.uuid4()), str(uuid.uuid4())
+    with SessionLocal() as db:
+        db.add(Tenant(id=tenant, name="process-approval-gate-test"))
+        db.commit()
+
+    nodes = validate_plan({"nodes": [
+        {"id": "tls", "tool": "llm_agent", "task": "assess TLS", "needs": []},
+        {"id": "backup", "tool": "llm_agent", "task": "assess backups", "needs": []},
+    ]}, allowed_tools={"llm_agent"})
+
+    def execute(node, _dependencies):
+        parsed = {
+            "decision": "CONDITIONAL",
+            "findings": [],
+            "unknowns": ["external control evidence unavailable"],
+            "recommendations": ["perform independent review"],
+        }
+        raw = json.dumps(parsed, sort_keys=True, separators=(",", ":"))
+        return {
+            "output": raw,
+            "parsed_output": parsed,
+            "provider": "ollama",
+            "model": "qwen-test",
+            "response_id": f"ollama:client:{node.id}",
+            "provider_response_id": None,
+            "response_id_kind": "client_correlation",
+            "prompt_digest": "a" * 64,
+            "response_digest": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+        }
+
+    result = run_nina_workflow(
+        tenant_id=tenant,
+        requester_id=requester_id,
+        goal="Assess TLS and backup controls",
+        allowed_tools=["llm_agent"],
+        append=append_record,
+        fetch_records=read_tenant_evidence,
+        planner=lambda _goal, _tools: (
+            nodes, {"provider": "fixture", "model": "fixture", "response_id": "plan-1"}
+        ),
+        executor=execute,
+    )
+    assert result["igor"]["status"] == "VERIFIED", result["igor"]
+    observed = {}
+
+    def fake_fresh_igor(records, **kwargs):
+        observed.update(kwargs)
+        return {
+            "status": "VERIFIED",
+            "report_digest": result["igor"]["report_digest"],
+        }
+
+    import app.nina_workflow_gate as gate_module
+    monkeypatch.setattr(gate_module, "verify_dag_records_fresh", fake_fresh_igor)
+    approved = approve_workflow(
+        tenant_id=tenant,
+        approver_id=approver_id,
+        run_id=result["run_id"],
+        tip_hash=result["igor"]["chain_tip"],
+        report_digest=result["igor"]["report_digest"],
+        reason="separate process overlap policy checked",
+    )
+    assert approved["status"] == "APPROVED_FOR_REVIEW_ONLY"
+    assert observed["expected_worker_count"] == 2
+    assert observed["require_process_isolation"] is True
+    assert observed["require_overlap"] is True
+    assert observed["require_all_processes_overlap"] is True
 
 
 def test_refresh_report_requires_tenant_authentication(monkeypatch):

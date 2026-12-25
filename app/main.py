@@ -750,7 +750,7 @@ def create_nina_workflow(body: dict, x_api_key: str | None = Header(default=None
 def refresh_nina_workflow_report(run_id: str,
                                  authorization: str | None = Header(default=None)):
     """Read-only, tenant-scoped refresh for a stale tip-bound IGOR report."""
-    from .igor_workflow import verify_dag_records
+    from .igor_workflow import verify_dag_records_fresh
 
     tenant_id, _ = bearer_identity(authorization)
     expected_commit = runtime_source_commit()
@@ -760,8 +760,32 @@ def refresh_nina_workflow_report(run_id: str,
     if any(row["record_type"] == "human.workflow_approval"
            and json.loads(row["payload_json"]).get("run_id") == run_id for row in evidence):
         raise HTTPException(status_code=409, detail="workflow already reviewed")
-    report = verify_dag_records(evidence, tenant_id=tenant_id, run_id=run_id,
-                                expected_commit=expected_commit)
+    plan_events = []
+    for row in evidence:
+        if row.get("record_type") != "workflow.planned":
+            continue
+        try:
+            payload = json.loads(row["payload_json"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if isinstance(payload, dict) and payload.get("run_id") == run_id:
+            plan_events.append(payload)
+    if len(plan_events) != 1 or not isinstance(plan_events[0].get("nodes"), list):
+        raise HTTPException(status_code=409, detail="unique workflow plan evidence unavailable")
+    worker_count = sum(
+        1 for node in plan_events[0]["nodes"]
+        if isinstance(node, dict) and node.get("tool") == "llm_agent"
+    )
+    report = verify_dag_records_fresh(
+        evidence,
+        tenant_id=tenant_id,
+        run_id=run_id,
+        expected_commit=expected_commit,
+        require_overlap=worker_count > 1,
+        require_process_isolation=worker_count > 0,
+        expected_worker_count=worker_count if worker_count > 0 else None,
+        require_all_processes_overlap=worker_count > 1,
+    )
     if report["status"] != "VERIFIED":
         raise HTTPException(status_code=409, detail="independent workflow verification unavailable")
     return {

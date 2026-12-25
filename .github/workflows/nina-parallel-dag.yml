@@ -43,9 +43,12 @@ jobs:
     env:
       OLA_LLM_PROVIDER: ollama
       OLA_LLM_MODE: required
-      OLA_LLM_MODEL: qwen2.5:0.5b-instruct
+      OLA_LLM_MODEL: qwen2.5:3b
       OLA_LLM_TIMEOUT: '120'
       OLA_OLLAMA_NUM_PREDICT: '64'
+      OLA_LLM_MAX_CONCURRENT_REQUESTS: '2'
+      OLA_NINA_WORKER_TIMEOUT: '420'
+      OLA_NINA_WORKFLOW_DEADLINE: '900'
       OLA_RUNTIME_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
       OLA_EG_DB_PATH: ola-parallel-ollama.db
       OLA_EVIDENCE_V4_KEYRING_JSON: '{"ci-v4-2026":"cHl0ZXN0LW9ubHktdjQta2V5LW1hdGVyaWFsLTMyYnl0ZXMhIQ=="}'
@@ -90,14 +93,14 @@ jobs:
           zstd -dc "$archive" | tar -xf - -C "$RUNNER_TEMP/ola-ollama"
           export PATH="$RUNNER_TEMP/ola-ollama/bin:$PATH"
           echo "$RUNNER_TEMP/ola-ollama/bin" >> "$GITHUB_PATH"
-          OLLAMA_NUM_PARALLEL=2 nohup "$RUNNER_TEMP/ola-ollama/bin/ollama" serve > /tmp/ola-parallel-ollama.log 2>&1 &
+          OLLAMA_NUM_PARALLEL=2 OLLAMA_MAX_LOADED_MODELS=1 nohup "$RUNNER_TEMP/ola-ollama/bin/ollama" serve > /tmp/ola-parallel-ollama.log 2>&1 &
           for i in $(seq 1 40); do
             if curl --fail --silent http://127.0.0.1:11434/api/tags >/dev/null; then break; fi
             sleep 2
           done
           curl --fail --silent http://127.0.0.1:11434/api/tags >/dev/null
           ollama pull "$OLA_LLM_MODEL"
-      - name: Prove real Ollama autonomous planning, overlapping parallel workers, and IGOR verification
+      - name: Prove six isolated Ollama workers, semantic acceptance, fresh IGOR and tamper rejection
         run: PYTHONPATH=. python scripts/verify_nina_parallel_ollama.py
       - name: Upload measured execution proof
         if: always()
@@ -106,8 +109,8 @@ jobs:
           name: nina-parallel-ollama-${{ github.event.pull_request.head.sha || github.sha }}
           if-no-files-found: warn
           path: |
-            nina-parallel-ollama-proof.json
-            nina-parallel-ollama-evidence.json
+            nina-six-process-proof.json
+            nina-six-process-evidence.json
             nina-autonomous-ollama-proof.json
             nina-autonomous-ollama-evidence.json
       - name: Print Ollama logs on failure
