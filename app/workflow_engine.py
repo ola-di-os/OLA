@@ -87,7 +87,8 @@ class WorkflowEngine:
         self.max_workers = max_workers
         self.deadline_seconds = deadline_seconds
 
-    def run(self, nodes, execute, record=None, *, run_id=None, completion_validator=None):
+    def run(self, nodes, execute, record=None, *, run_id=None, completion_validator=None,
+            worker_context=None):
         """Execute a previously validated plan; record is a synchronous event sink.
 
         A persistence failure propagates instead of returning COMPLETED.
@@ -142,8 +143,20 @@ class WorkflowEngine:
                         if not set(node.needs) <= results.keys():
                             continue
                         deps = {dep: results[dep] for dep in node.needs}
+                        worker_request_digest = None
+                        if worker_context is not None:
+                            worker_request_digest = _digest({
+                                "schema": "ola.worker-request/v1",
+                                "node": {
+                                    "id": node.id, "tool": node.tool, "task": node.task,
+                                    "needs": list(node.needs),
+                                },
+                                "dependencies": deps,
+                                "workflow_context": worker_context,
+                            })
                         record({"event": "task.started", "run_id": run_id, "node_id": node_id,
-                                "input_digest": _digest({"task": node.task, "deps": deps})})
+                                "input_digest": _digest({"task": node.task, "deps": deps}),
+                                "worker_context_digest": worker_request_digest})
                         running[pool.submit(measured_execution, node, deps)] = node
                         del pending[node_id]
                 if not running:
