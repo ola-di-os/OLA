@@ -1,0 +1,144 @@
+"""Deterministic per-agent model routing; providers never silently fail over."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import hashlib
+import json
+import math
+import os
+import re
+from typing import Mapping
+
+
+_ROUTE_SCHEMA = "ola.model-routes/v1"
+_ROUTE_FIELDS = {"provider", "model", "timeout_seconds", "num_predict", "num_ctx"}
+_AGENT_ID = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
+_MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$")
+
+
+@dataclass(frozen=True)
+class ModelRoute:
+    agent: str
+    provider: str
+    model: str
+    timeout_seconds: float
+    num_predict: int | None
+    num_ctx: int | None
+    route_id: str
+    route_config_digest: str
+
+
+def _positive_number(value, name: str, *, minimum: float, maximum: float) -> float:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be a finite number")
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be a finite number") from None
+    if not math.isfinite(number) or not minimum <= number <= maximum:
+        raise ValueError(f"{name} must be between {minimum:g} and {maximum:g}")
+    return number
+
+
+def _bounded_int(value, name: str, *, minimum: int, maximum: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
+        raise ValueError(f"{name} must be an integer from {minimum} to {maximum}")
+    return value
+
+
+def _load_routes(environ: Mapping[str, str]) -> dict:
+    raw = environ.get("OLA_MODEL_ROUTES_JSON")
+    if raw is None or raw == "":
+        return {}
+    if not isinstance(raw, str) or len(raw.encode("utf-8")) > 16_384:
+        raise ValueError("OLA_MODEL_ROUTES_JSON exceeds the 16 KiB configuration limit")
+    try:
+        document = json.loads(raw)
+    except (TypeError, json.JSONDecodeError):
+        raise ValueError("OLA_MODEL_ROUTES_JSON must be strict JSON") from None
+    if (
+        not isinstance(document, dict)
+        or set(document) != {"schema", "routes"}
+        or document.get("schema") != _ROUTE_SCHEMA
+        or not isinstance(document.get("routes"), dict)
+        or len(document["routes"]) > 32
+    ):
+        raise ValueError("OLA_MODEL_ROUTES_JSON has an unsupported schema or route count")
+    for agent, route in document["routes"].items():
+        if agent != "*" and (not isinstance(agent, str) or not _AGENT_ID.fullmatch(agent)):
+            raise ValueError("model route contains an invalid agent key")
+        if not isinstance(route, dict) or set(route) - _ROUTE_FIELDS:
+            raise ValueError("model route contains unsupported fields")
+    return document["routes"]
+
+
+def resolve_model_route(agent: str, *, invoice_task: bool = False,
+                        environ: Mapping[str, str] | None = None) -> ModelRoute:
+    """Resolve one explicit provider/model route without fallback after invocation."""
+    env = os.environ if environ is None else environ
+    if not isinstance(agent, str) or not _AGENT_ID.fullmatch(agent):
+        raise ValueError("model route requires a valid agent identifier")
+
+    routes = _load_routes(env)
+    config = routes.get(agent, routes.get("*", {}))
+    if not isinstance(config, dict):
+        raise ValueError("model route must be a JSON object")
+
+    provider = str(config.get("provider", env.get("OLA_LLM_PROVIDER", "openai"))).strip().lower()
+    if provider not in {"openai", "ollama"}:
+        raise ValueError("unsupported model provider in route configuration")
+
+    default_model = env.get("OLA_LLM_MODEL", "").strip()
+    if provider == "ollama" and not default_model:
+        default_model = env.get("OLLAMA_MODEL", "qwen2.5:0.5b-instruct").strip()
+    model = str(config.get("model", default_model)).strip()
+    if not _MODEL_ID.fullmatch(model):
+        raise ValueError("model identifier is missing or invalid")
+
+    default_timeout = 180 if provider == "ollama" and invoice_task else (
+        120 if provider == "ollama" else 60
+    )
+    timeout = _positive_number(
+        config.get("timeout_seconds", env.get("OLA_LLM_TIMEOUT", default_timeout)),
+        "OLA_LLM_TIMEOUT", minimum=1, maximum=900,
+    )
+
+    raw_predict = config.get("num_predict", env.get("OLA_OLLAMA_NUM_PREDICT"))
+    num_predict = None
+    if raw_predict is not None:
+        if isinstance(raw_predict, str) and raw_predict.isascii() and raw_predict.isdecimal():
+            raw_predict = int(raw_predict)
+        upper = 2048 if invoice_task else 512
+        lower = 128 if invoice_task else 1
+        num_predict = _bounded_int(raw_predict, "OLA_OLLAMA_NUM_PREDICT",
+                                   minimum=lower, maximum=upper)
+
+    raw_ctx = config.get("num_ctx", env.get("OLA_OLLAMA_NUM_CTX"))
+    num_ctx = None
+    if raw_ctx is not None:
+        if isinstance(raw_ctx, str) and raw_ctx.isascii() and raw_ctx.isdecimal():
+            raw_ctx = int(raw_ctx)
+        num_ctx = _bounded_int(raw_ctx, "OLA_OLLAMA_NUM_CTX",
+                               minimum=2048, maximum=32768)
+
+    material = {
+        "schema": _ROUTE_SCHEMA,
+        "agent": agent,
+        "provider": provider,
+        "model": model,
+        "timeout_seconds": timeout,
+        "num_predict": num_predict,
+        "num_ctx": num_ctx,
+    }
+    encoded = json.dumps(material, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    digest = hashlib.sha256(encoded).hexdigest()
+    return ModelRoute(
+        agent=agent,
+        provider=provider,
+        model=model,
+        timeout_seconds=timeout,
+        num_predict=num_predict,
+        num_ctx=num_ctx,
+        route_id=f"{provider}:{model}:{agent}",
+        route_config_digest=digest,
+    )
