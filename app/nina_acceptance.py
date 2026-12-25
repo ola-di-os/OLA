@@ -161,6 +161,23 @@ def validate_six_worker_semantics(results: dict[str, Any]) -> dict[str, Any]:
                 "decision_not_pass": decision in {"FAIL", "CONDITIONAL"},
             }
 
+        assertions.update({
+            "at_least_one_finding": (
+                isinstance(output, dict)
+                and isinstance(output.get("findings"), list)
+                and len(output["findings"]) >= 1
+            ),
+            "at_least_one_unknown": (
+                isinstance(output, dict)
+                and isinstance(output.get("unknowns"), list)
+                and len(output["unknowns"]) >= 1
+            ),
+            "at_least_one_recommendation": (
+                isinstance(output, dict)
+                and isinstance(output.get("recommendations"), list)
+                and len(output["recommendations"]) >= 1
+            ),
+        })
         passed = all(assertions.values())
         checks[node_id] = {
             "status": "PASS" if passed else "FAIL",
