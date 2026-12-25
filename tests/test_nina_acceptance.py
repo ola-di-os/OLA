@@ -1,5 +1,3 @@
-from copy import deepcopy
-
 from app.nina_acceptance import (
     SIX_WORKER_TASKS,
     six_worker_plan,
@@ -110,3 +108,17 @@ def test_semantic_validator_blocks_missing_worker_and_missing_fact():
     missing_fact = validate_six_worker_semantics(results)
     assert missing_fact["status"] == "FAIL"
     assert missing_fact["checks"]["tls_certificate_expiry"]["assertions"]["exact_expiry_date"] is False
+
+
+def test_semantic_validator_rejects_empty_findings_unknowns_or_recommendations():
+    mutations = (
+        lambda item: item["output"].update({"findings": []}),
+        lambda item: item["output"].update({"unknowns": []}),
+        lambda item: item["output"].update({"recommendations": []}),
+    )
+    for mutate in mutations:
+        results = valid_results()
+        mutate(results["tls_certificate_expiry"])
+        report = validate_six_worker_semantics(results)
+        assert report["status"] == "FAIL"
+        assert report["checks"]["tls_certificate_expiry"]["status"] == "FAIL"
