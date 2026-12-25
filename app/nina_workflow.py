@@ -301,8 +301,14 @@ def run_nina_workflow(*, tenant_id, requester_id, goal, allowed_tools, append,
     process_isolated = executor is execute_registered_node
     has_llm_workers = any(node.tool == "llm_agent" for node in nodes)
     provider_policy = expected_provider
-    if process_isolated and has_llm_workers and provider_policy is None:
-        provider_policy = os.getenv("OLA_LLM_PROVIDER", "").strip().lower()
+    configured_provider = os.getenv("OLA_LLM_PROVIDER", "").strip().lower()
+    if process_isolated and has_llm_workers:
+        if configured_provider not in {"openai", "ollama"}:
+            raise WorkflowPlanError("configured provider is outside the local provider allowlist")
+        if provider_policy is None:
+            provider_policy = configured_provider
+        elif provider_policy != configured_provider:
+            raise WorkflowPlanError("expected provider does not match the configured provider")
     if provider_policy is not None and provider_policy not in {"openai", "ollama"}:
         raise WorkflowPlanError("expected provider is outside the configured provider allowlist")
     slot_pool = None
