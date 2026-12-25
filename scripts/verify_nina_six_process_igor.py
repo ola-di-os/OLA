@@ -24,6 +24,7 @@ def main() -> int:
         run_id = data["run_id"]
         expected_commit = data["expected_commit"]
         expected_provider = data["expected_provider"]
+        require_model_digest = data["require_model_digest"]
         coordinator_pid = data["coordinator_pid"]
 
         report = verify_dag_records(
@@ -36,6 +37,7 @@ def main() -> int:
             require_process_isolation=True,
             require_worker_schema=True,
             require_semantic_pass=True,
+            require_model_digest=require_model_digest,
         )
 
         tampered = copy.deepcopy(records)
@@ -59,6 +61,7 @@ def main() -> int:
                 require_process_isolation=True,
                 require_worker_schema=True,
                 require_semantic_pass=True,
+                require_model_digest=require_model_digest,
             )
 
         worker_pids = report.get("worker_pids", [])
