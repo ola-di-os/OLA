@@ -83,7 +83,9 @@ def semantic_check(node_id, parsed):
     decision = parsed["decision"]
 
     if node_id == "tls_certificate_expiry":
-        renewal_risk = "auto-renew" in text or "automatic renewal" in text
+        renewal_risk = any(term in text for term in (
+            "auto-renew", "auto renew", "automatic renewal", "automated renewal",
+        ))
         return (
             "2027-01-15" in text
             and "21" in text and "day" in text
@@ -134,7 +136,8 @@ def semantic_check(node_id, parsed):
         )
         return (
             "14" in text and "day" in text
-            and "120" in text and "one file" in text
+            and "120" in text
+            and ("one file" in text or "one-file" in text)
             and full_restore_recommendation
             and "not demonstrated" in text
             and decision in {"CONDITIONAL", "FAIL"}
