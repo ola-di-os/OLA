@@ -47,7 +47,7 @@ def _classify_exception(exc: BaseException) -> tuple[str, str]:
         return "PROVIDER_HTTP_ERROR", "provider_response"
     if httpx is not None and isinstance(exc, (httpx.ConnectError, httpx.NetworkError)):
         return "PROVIDER_CONNECTION_ERROR", "provider_connect"
-    if "unsupported provider" in message:
+    if "unsupported provider" in message or "unsupported model provider" in message:
         return "PROVIDER_UNSUPPORTED", "provider_configuration"
     if isinstance(exc, ValueError) and any(
         token in message for token in ("ola_llm_", "ollama_", "schema", "json")
@@ -116,6 +116,7 @@ def _child_environment() -> dict[str, str]:
         "PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "HOME", "LANG",
         "LC_ALL", "VIRTUAL_ENV", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE",
         "OPENAI_API_KEY", "OPENAI_BASE_URL", "OLLAMA_BASE_URL", "OLLAMA_MODEL",
+        "OLA_MODEL_ROUTES_JSON",
     }
     allowed_prefixes = (
         "OLA_LLM_", "OLA_OLLAMA_", "OLLAMA_",
@@ -128,6 +129,7 @@ def _child_environment() -> dict[str, str]:
     env["PYTHONPATH"] = project_root
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
     return env
 
 
@@ -388,7 +390,7 @@ def _child_main() -> int:
         )
         if len(encoded.encode("utf-8")) > MAX_RESPONSE_BYTES:
             raise ValueError("worker response exceeds policy")
-        sys.stdout.write(encoded)
+        sys.stdout.buffer.write(encoded.encode("utf-8"))
         return 0
     except BaseException as exc:
         finished = time.perf_counter_ns()
@@ -405,9 +407,9 @@ def _child_main() -> int:
                 "error_class": type(exc).__name__,
             },
         }
-        sys.stdout.write(json.dumps(
+        sys.stdout.buffer.write(json.dumps(
             envelope, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-        ))
+        ).encode("utf-8"))
         return 2
 
 
