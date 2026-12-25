@@ -131,7 +131,7 @@ class ProcessBoundaryError(RuntimeError):
             "error_type": error_type,
             "error_module": error_module,
             "retryable": bool(retryable),
-            "provider": provider,
+            "provider": provider if provider is not None else os.getenv("OLA_LLM_PROVIDER"),
             "http_status": http_status,
             "worker_pid": worker_pid,
             "worker_parent_pid": worker_parent_pid,
