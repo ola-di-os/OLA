@@ -74,7 +74,7 @@ def _normalise(value: Any) -> str:
 
 def _protocol_state(text: str, version: str, state: str) -> bool:
     return re.search(
-        rf"tls\\s*{re.escape(version)}[^.!?]{{0,80}}\\b{re.escape(state)}\\b",
+        rf"tls\s*{re.escape(version)}[^.!?]{{0,80}}\b{re.escape(state)}\b",
         text,
     ) is not None
 
