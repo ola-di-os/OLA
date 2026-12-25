@@ -159,7 +159,9 @@ def resolve_model_route(agent: str, *, invoice_task: bool = False,
         "num_ctx": num_ctx,
         "endpoint": endpoint_identity,
     }
-    encoded = json.dumps(material, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    encoded = json.dumps(
+        material, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
     digest = hashlib.sha256(encoded).hexdigest()
     return ModelRoute(
         agent=agent,
