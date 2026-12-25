@@ -14,7 +14,15 @@ def proof():
     ]}, allowed_tools={"llm_agent", "safe_expression"})
     def execute(node, deps):
         if node.tool == "llm_agent":
-            return {"output": node.id, "provider": "ollama", "model": "qwen", "response_id": node.id}
+            import hashlib
+            return {
+                "output": node.id, "provider": "ollama", "model": "qwen",
+                "response_id": node.id,
+                "route_id": f"ollama:qwen:{node.id}",
+                "route_config_digest": hashlib.sha256(node.id.encode()).hexdigest(),
+                "raw_output_sha256": hashlib.sha256(node.id.encode()).hexdigest(),
+                "response_schema_id": "ola.nina-worker-response/v1",
+            }
         return "4"
     WorkflowEngine(max_workers=2).run(nodes, execute,
         lambda event: events.append({**event, "requester_id": "person1",
@@ -163,4 +171,59 @@ def test_independent_igor_blocks_reused_worker_pid_or_wrong_parent():
             "stderr_excerpt": "",
         })
     report = check(rehash(events), require_process_isolation=True)
+    assert report["status"] == "BLOCK", report
+
+
+def test_independent_igor_requires_six_or_node_count_distinct_processes_and_semantic_pass():
+    import hashlib
+
+    events = [json.loads(row["payload_json"]) for row in proof()]
+    plan = next(event for event in events if event["event"] == "workflow.planned")
+    plan["coordinator_pid"] = 1000
+    terminal = next(event for event in events if event["event"] == "workflow.completed")
+    terminal["semantic_validation"] = {
+        "status": "PASS",
+        "schema_id": "ola.nina-six-worker-semantics/v1",
+        "worker_count": 3,
+        "passed_count": 3,
+        "failed_count": 0,
+        "checks": {},
+    }
+    completed = [event for event in events if event["event"] == "task.completed"]
+    for index, event in enumerate(completed, start=1):
+        event.update({
+            "worker_pid": 2000 + index,
+            "worker_parent_pid": 1000,
+            "execution_boundary": "subprocess",
+            "exit_code": 0,
+            "stderr_sha256": hashlib.sha256(b"").hexdigest(),
+            "stderr_excerpt": "",
+        })
+    report = check(rehash(events), require_overlap=True,
+                   require_process_isolation=True, require_worker_schema=True,
+                   require_semantic_pass=True)
+    assert report["status"] == "VERIFIED", report
+    assert report["worker_process_count"] == 3
+    assert len(set(report["worker_pids"])) == 3
+
+
+def test_independent_igor_blocks_missing_semantic_pass_even_when_worker_pids_valid():
+    import hashlib
+
+    events = [json.loads(row["payload_json"]) for row in proof()]
+    plan = next(event for event in events if event["event"] == "workflow.planned")
+    plan["coordinator_pid"] = 1000
+    completed = [event for event in events if event["event"] == "task.completed"]
+    for index, event in enumerate(completed, start=1):
+        event.update({
+            "worker_pid": 2000 + index,
+            "worker_parent_pid": 1000,
+            "execution_boundary": "subprocess",
+            "exit_code": 0,
+            "stderr_sha256": hashlib.sha256(b"").hexdigest(),
+            "stderr_excerpt": "",
+        })
+    report = check(rehash(events), require_overlap=True,
+                   require_process_isolation=True, require_worker_schema=True,
+                   require_semantic_pass=True)
     assert report["status"] == "BLOCK", report
