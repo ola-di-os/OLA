@@ -20,7 +20,8 @@ def _result(status, reason, **kw):
 
 def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
                        require_overlap=False, expected_provider=None,
-                       require_process_isolation=False, require_worker_schema=False):
+                       require_process_isolation=False, require_worker_schema=False,
+                       require_semantic_pass=False):
     if not records:
         return _result("UNKNOWN", "no tenant evidence")
     try:
@@ -166,6 +167,10 @@ def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
                 or terminal.get("completed") != sorted(nodes)
                 or terminal.get("failed") != {} or terminal.get("skipped") != []):
             return _result("BLOCK", "terminal summary mismatch or incomplete nodes")
+        if require_semantic_pass:
+            semantic = terminal.get("semantic_validation")
+            if not isinstance(semantic, dict) or semantic.get("status") != "PASS":
+                return _result("BLOCK", "independent semantic acceptance is missing or not PASS")
         overlap = 0
         llm_ids = [nid for nid, node in nodes.items() if node["tool"] == "llm_agent"]
         for index, a in enumerate(llm_ids):
