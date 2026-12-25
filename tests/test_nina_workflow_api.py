@@ -61,7 +61,16 @@ def test_workflow_endpoint_runs_real_route_with_local_provider_and_process_worke
                     ']}'
                 )
             else:
-                output = "bounded independent analysis from " + agent
+                output = json.dumps({
+                    "decision": "CONDITIONAL",
+                    "findings": [{
+                        "severity": "MEDIUM",
+                        "fact": f"{agent} completed its independent evidence review.",
+                        "risk": "The synthetic fixture does not establish production readiness.",
+                    }],
+                    "unknowns": ["External runtime evidence is not part of this fixture."],
+                    "recommendations": ["Run the independent release acceptance gate."],
+                })
             body = json.dumps({
                 "message": {"content": output},
                 "created_at": "2026-12-25T18:00:00Z",
