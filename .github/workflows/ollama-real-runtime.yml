@@ -168,7 +168,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          docker exec --workdir /data ola-ollama-e2e \
+          docker exec -e PYTHONPATH=/app --workdir /data ola-ollama-e2e \
             python /app/scripts/run_nina_six_process_acceptance.py \
             > nina-six-process-runtime-proof.json
           test -s /data/nina-six-process-proof.json
