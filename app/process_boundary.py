@@ -49,29 +49,53 @@ class ProviderSlotPool:
     """Cross-platform OS file-lock pool; locks are released if a worker dies."""
     directory: str
     slots: int
+    owned: bool = True
 
     def cleanup(self):
-        shutil.rmtree(self.directory, ignore_errors=True)
+        if self.owned:
+            shutil.rmtree(self.directory, ignore_errors=True)
 
 
-def create_provider_slot_pool(slots):
+def create_provider_slot_pool(slots, *, shared=False, directory=None):
     if (isinstance(slots, bool) or not isinstance(slots, int)
             or not 1 <= slots <= 6):
         raise ValueError("provider slot count outside policy")
-    directory = tempfile.mkdtemp(prefix="ola-provider-slots-")
-    try:
+    if not isinstance(shared, bool):
+        raise ValueError("shared pool flag must be boolean")
+    owned = not shared
+    if shared:
+        directory = directory or os.getenv(
+            "OLA_PROVIDER_SLOT_POOL_DIR",
+            os.path.join(tempfile.gettempdir(), "ola-provider-slots"),
+        )
+        if not isinstance(directory, str) or not os.path.isabs(directory):
+            raise ValueError("shared provider slot directory must be an absolute path")
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        if os.path.islink(directory):
+            raise ValueError("shared provider slot directory cannot be a symlink")
         if os.name != "nt":
             os.chmod(directory, 0o700)
+    else:
+        directory = tempfile.mkdtemp(prefix="ola-provider-slots-")
+    try:
         for index in range(slots):
             path = os.path.join(directory, f"slot-{index}.lock")
-            with open(path, "xb") as stream:
-                stream.write(b"\\0")
+            if os.path.islink(path):
+                raise ValueError("provider slot lock cannot be a symlink")
+            try:
+                descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            except FileExistsError:
+                descriptor = None
+            if descriptor is not None:
+                with os.fdopen(descriptor, "wb") as stream:
+                    stream.write(b"\\0")
             if os.name != "nt":
                 os.chmod(path, 0o600)
     except Exception:
-        shutil.rmtree(directory, ignore_errors=True)
+        if owned:
+            shutil.rmtree(directory, ignore_errors=True)
         raise
-    return ProviderSlotPool(directory=directory, slots=slots)
+    return ProviderSlotPool(directory=directory, slots=slots, owned=owned)
 
 
 def _try_lock_slot(stream):
