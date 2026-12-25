@@ -72,6 +72,13 @@ def _normalise(value: Any) -> str:
     return re.sub(r"\s+", " ", text)
 
 
+def _protocol_state(text: str, version: str, state: str) -> bool:
+    return re.search(
+        rf"tls\\s*{re.escape(version)}[^.!?]{{0,80}}\\b{re.escape(state)}\\b",
+        text,
+    ) is not None
+
+
 def validate_six_worker_semantics(results: dict[str, Any]) -> dict[str, Any]:
     """Evaluate every independent worker against its own fixed assertions."""
     expected_ids = [node_id for node_id, _ in SIX_WORKER_TASKS]
@@ -112,10 +119,10 @@ def validate_six_worker_semantics(results: dict[str, Any]) -> dict[str, Any]:
         elif node_id == "tls_protocol_posture":
             compact = text.replace(" ", "")
             assertions = {
-                "tls_1_2_enabled": "tls1.2" in compact and "enabled" in text,
-                "tls_1_3_enabled": "tls1.3" in compact and "enabled" in text,
-                "tls_1_0_disabled": "tls1.0" in compact and "disabled" in text,
-                "tls_1_1_disabled": "tls1.1" in compact and "disabled" in text,
+                "tls_1_2_enabled": _protocol_state(text, "1.2", "enabled"),
+                "tls_1_3_enabled": _protocol_state(text, "1.3", "enabled"),
+                "tls_1_0_disabled": _protocol_state(text, "1.0", "disabled"),
+                "tls_1_1_disabled": _protocol_state(text, "1.1", "disabled"),
                 "hsts_max_age": "31536000" in text,
                 "hsts_include_subdomains": "includesubdomains" in compact,
                 "scoped_decision_pass_or_conditional": decision in {"PASS", "CONDITIONAL"},
