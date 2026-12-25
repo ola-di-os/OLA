@@ -28,6 +28,7 @@ def proof():
                 "timeout_seconds": 120,
                 "num_predict": 64,
                 "num_ctx": 2048,
+                "max_output_tokens": None,
                 "endpoint": {
                     "scheme": "http", "host": "127.0.0.1",
                     "port": 11434, "path": "",
@@ -191,6 +192,7 @@ def six_semantic_proof(*, include_semantic=True):
             "timeout_seconds": 600,
             "num_predict": 512,
             "num_ctx": 2048,
+                "max_output_tokens": None,
             "endpoint": {
                 "scheme": "http", "host": "127.0.0.1",
                 "port": 11434, "path": "",
