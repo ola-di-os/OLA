@@ -27,6 +27,9 @@ def test_worker_response_schema_is_strict_and_versioned():
         "decision", "findings", "unknowns", "recommendations"
     }
     assert NINA_WORKER_RESPONSE_SCHEMA["additionalProperties"] is False
+    assert NINA_WORKER_RESPONSE_SCHEMA["properties"]["findings"]["minItems"] == 1
+    assert NINA_WORKER_RESPONSE_SCHEMA["properties"]["unknowns"]["minItems"] == 1
+    assert NINA_WORKER_RESPONSE_SCHEMA["properties"]["recommendations"]["minItems"] == 1
     assert "$defs" not in NINA_WORKER_RESPONSE_SCHEMA
     assert "$ref" not in str(NINA_WORKER_RESPONSE_SCHEMA)
 
@@ -53,3 +56,18 @@ def test_worker_response_rejects_invalid_structure(mutate):
 def test_worker_response_rejects_non_json_text_without_repair():
     with pytest.raises(ValueError, match="strict JSON"):
         validate_nina_worker_response("not json")
+
+
+def test_worker_response_rejects_empty_sections_and_oversized_text():
+    import copy
+
+    for key in ("findings", "unknowns", "recommendations"):
+        value = valid_response()
+        value[key] = []
+        with pytest.raises(ValueError, match="does not satisfy"):
+            validate_nina_worker_response(value)
+
+    value = valid_response()
+    value["recommendations"][0] = "x" * 2001
+    with pytest.raises(ValueError, match="does not satisfy"):
+        validate_nina_worker_response(value)
