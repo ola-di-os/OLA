@@ -143,8 +143,10 @@ def main() -> int:
             node_id: {
                 "provider": value.get("provider"),
                 "model": value.get("model"),
+                "served_model": value.get("served_model"),
                 "response_id": value.get("response_id"),
                 "route_id": value.get("route_id"),
+                "route_config": value.get("route_config"),
                 "route_config_digest": value.get("route_config_digest"),
                 "response_schema_id": value.get("response_schema_id"),
                 "raw_output_sha256": value.get("raw_output_sha256"),
