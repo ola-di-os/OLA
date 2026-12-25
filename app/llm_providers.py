@@ -72,6 +72,7 @@ def invoke_openai(*, agent, task, context, prompt, system_message,
             {"role": "user", "content": prompt},
         ],
         "max_output_tokens": max_output_tokens,
+        "store": False,
     }
     if response_schema is not None:
         payload["text"] = {
