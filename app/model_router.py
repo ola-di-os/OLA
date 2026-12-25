@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 
 _ROUTE_SCHEMA = "ola.model-routes/v1"
-_ROUTE_FIELDS = {"provider", "model", "timeout_seconds", "num_predict", "num_ctx"}
+_ROUTE_FIELDS = {"provider", "model", "model_digest", "timeout_seconds", "num_predict", "num_ctx"}
 _AGENT_ID = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 _MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$")
 
@@ -23,6 +23,7 @@ class ModelRoute:
     agent: str
     provider: str
     model: str
+    model_digest: str | None
     timeout_seconds: float
     num_predict: int | None
     num_ctx: int | None
@@ -97,6 +98,13 @@ def resolve_model_route(agent: str, *, invoice_task: bool = False,
     model = str(config.get("model", default_model)).strip()
     if not _MODEL_ID.fullmatch(model):
         raise ValueError("model identifier is missing or invalid")
+
+    model_digest = config.get("model_digest")
+    if model_digest is not None and (
+        not isinstance(model_digest, str)
+        or not re.fullmatch(r"sha256:[0-9a-f]{64}", model_digest)
+    ):
+        raise ValueError("model_digest must be a sha256 fingerprint")
 
     default_timeout = 180 if provider == "ollama" and invoice_task else (
         120 if provider == "ollama" else 60
@@ -194,6 +202,7 @@ def resolve_model_route(agent: str, *, invoice_task: bool = False,
         "agent": agent,
         "provider": provider,
         "model": model,
+        "model_digest": model_digest,
         "timeout_seconds": timeout,
         "num_predict": num_predict,
         "num_ctx": num_ctx,
@@ -208,6 +217,7 @@ def resolve_model_route(agent: str, *, invoice_task: bool = False,
         agent=agent,
         provider=provider,
         model=model,
+        model_digest=model_digest,
         timeout_seconds=timeout,
         num_predict=num_predict,
         num_ctx=num_ctx,
