@@ -78,6 +78,101 @@ def check(records, **kwargs):
                               expected_commit="expected", **kwargs)
 
 
+
+
+def six_semantic_proof(*, include_semantic=True):
+    ids = [
+        "tls_certificate_expiry",
+        "tls_protocol_posture",
+        "tls_missing_evidence",
+        "backup_failure_domain",
+        "backup_restore_test",
+        "backup_rpo_rto",
+    ]
+    nodes = validate_plan({"nodes": [
+        {"id": node_id, "tool": "llm_agent", "task": f"Assess {node_id}", "needs": []}
+        for node_id in ids
+    ]}, allowed_tools={"llm_agent"}, max_nodes=6)
+    worker_context = {
+        "tenant_id": "tenant",
+        "requester_id": "person1",
+        "workflow_goal": "six independent semantic acceptance tasks",
+        "allowed_tools": ["llm_agent"],
+        "source_commit": "expected",
+        "planner_provenance": {"response_id": "six-plan"},
+        "structured_output": True,
+        "mission_plan": [
+            {"id": node.id, "tool": node.tool, "task": node.task, "needs": list(node.needs)}
+            for node in nodes
+        ],
+        "mission_node_count": 6,
+    }
+    barrier = threading.Barrier(6, timeout=3)
+
+    def execute(node, _deps):
+        import hashlib
+        barrier.wait()
+        worker_response = {
+            "decision": "CONDITIONAL" if node.id == "tls_certificate_expiry" else "FAIL",
+            "findings": [{"severity": "HIGH", "fact": f"Evidence for {node.id}", "risk": "Material control risk."}],
+            "unknowns": ["An external fact is not independently established."],
+            "recommendations": ["Perform the required independent validation."],
+        }
+        digest = hashlib.sha256(node.id.encode()).hexdigest()
+        return {
+            "output": worker_response,
+            "provider": "ollama",
+            "model": "qwen-test",
+            "response_id": node.id,
+            "route_id": f"ollama:qwen-test:{node.id}",
+            "route_config_digest": digest,
+            "raw_output_sha256": digest,
+            "response_schema_id": "ola.nina-worker-response/v1",
+        }
+
+    def semantic(results):
+        checks = {
+            node_id: {
+                "status": "PASS",
+                "decision": results[node_id]["output"]["decision"],
+                "assertions": {"fixed_control_assertion": True},
+            }
+            for node_id in ids
+        }
+        return {
+            "status": "PASS",
+            "schema_id": "ola.nina-six-worker-semantics/v1",
+            "worker_count": 6,
+            "passed_count": 6,
+            "failed_count": 0,
+            "checks": checks,
+        }
+
+    events = []
+
+    def record(event):
+        payload = {
+            **event,
+            "requester_id": "person1",
+            "planner": {"response_id": "six-plan"},
+            "commit": "expected",
+        }
+        if event["event"] == "workflow.planned":
+            payload["worker_context"] = worker_context
+            payload["worker_context_digest"] = _hash(worker_context)
+        events.append(payload)
+
+    WorkflowEngine(max_workers=6).run(
+        nodes,
+        execute,
+        record,
+        run_id="run1",
+        worker_context=worker_context,
+        completion_validator=semantic if include_semantic else None,
+    )
+    return rehash(events)
+
+
 def test_standalone_verifier_recomputes_full_trace():
     report = check(proof())
     assert report["status"] == "VERIFIED", report
@@ -206,18 +301,11 @@ def test_independent_igor_blocks_reused_worker_pid_or_wrong_parent():
 def test_independent_igor_requires_six_or_node_count_distinct_processes_and_semantic_pass():
     import hashlib
 
-    events = [json.loads(row["payload_json"]) for row in proof()]
+    events = [json.loads(row["payload_json"]) for row in six_semantic_proof()]
     plan = next(event for event in events if event["event"] == "workflow.planned")
     plan["coordinator_pid"] = 1000
     terminal = next(event for event in events if event["event"] == "workflow.completed")
-    terminal["semantic_validation"] = {
-        "status": "PASS",
-        "schema_id": "ola.nina-six-worker-semantics/v1",
-        "worker_count": 3,
-        "passed_count": 3,
-        "failed_count": 0,
-        "checks": {},
-    }
+    assert terminal["semantic_validation"]["status"] == "PASS"
     completed = [event for event in events if event["event"] == "task.completed"]
     starts = {event["node_id"]: event for event in events if event["event"] == "task.started"}
     for index, event in enumerate(completed, start=1):
@@ -234,14 +322,14 @@ def test_independent_igor_requires_six_or_node_count_distinct_processes_and_sema
                    require_process_isolation=True, require_worker_schema=True,
                    require_semantic_pass=True)
     assert report["status"] == "VERIFIED", report
-    assert report["worker_process_count"] == 3
-    assert len(set(report["worker_pids"])) == 3
+    assert report["worker_process_count"] == 6
+    assert len(set(report["worker_pids"])) == 6
 
 
 def test_independent_igor_blocks_missing_semantic_pass_even_when_worker_pids_valid():
     import hashlib
 
-    events = [json.loads(row["payload_json"]) for row in proof()]
+    events = [json.loads(row["payload_json"]) for row in six_semantic_proof(include_semantic=False)]
     plan = next(event for event in events if event["event"] == "workflow.planned")
     plan["coordinator_pid"] = 1000
     completed = [event for event in events if event["event"] == "task.completed"]
