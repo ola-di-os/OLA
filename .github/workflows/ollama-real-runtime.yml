@@ -19,15 +19,16 @@ env:
   OLA_EVIDENCE_V4_ACTIVE_KEY_ID: ci-v4-2026
   OLA_LLM_PROVIDER: ollama
   OLA_LLM_MODE: required
-  OLLAMA_MODEL: qwen2.5:0.5b-instruct
-  OLA_LLM_MODEL: qwen2.5:0.5b-instruct
-  OLA_LLM_TIMEOUT: "60"
+  OLLAMA_MODEL: qwen2.5:3b
+  OLA_LLM_MODEL: qwen2.5:3b
+  OLA_LLM_TIMEOUT: "600"
   # Bound inference work on shared CI CPUs, preserving real Ollama calls.
   OLA_OLLAMA_NUM_PREDICT: "96"
 
 jobs:
   ollama-real-runtime:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -50,7 +51,7 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsSL https://ollama.com/install.sh | sh
-          nohup ollama serve >/tmp/ollama.log 2>&1 &
+          OLLAMA_NUM_PARALLEL=2 nohup ollama serve >/tmp/ollama.log 2>&1 &
           for i in $(seq 1 30); do
             if curl --fail --silent http://127.0.0.1:11434/api/tags >/dev/null; then
               break
@@ -69,7 +70,7 @@ jobs:
           import json
           data=json.load(open("ollama-models.json",encoding="utf-8"))
           names={item.get("name") for item in data.get("models",[])}
-          assert "qwen2.5:0.5b-instruct" in names, names
+          assert "qwen2.5:3b" in names, names
           print(json.dumps({"status":"VERIFIED","models":sorted(names)},sort_keys=True))
           PY
 
@@ -163,6 +164,19 @@ jobs:
 
           PY
 
+      - name: Six distinct worker processes, strict response contracts, semantic acceptance and fresh IGOR
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec --workdir /data ola-ollama-e2e \
+            python /app/scripts/run_nina_six_process_acceptance.py \
+            > nina-six-process-runtime-proof.json
+          test -s /data/nina-six-process-proof.json
+          test -s /data/nina-six-process-evidence.json
+          docker cp ola-ollama-e2e:/data/nina-six-process-proof.json ./nina-six-process-proof.json
+          docker cp ola-ollama-e2e:/data/nina-six-process-evidence.json ./nina-six-process-evidence.json
+          cat nina-six-process-runtime-proof.json
+
       - name: Standalone verifier over captured runtime evidence
         shell: bash
         run: |
@@ -196,6 +210,9 @@ jobs:
             ollama-tags-before-pull.json
             ollama-models.json
             ollama-runtime-proof.json
+            nina-six-process-runtime-proof.json
+            nina-six-process-proof.json
+            nina-six-process-evidence.json
             ola-ollama-runtime.log
 
       - name: Capture OLA logs on runtime failure
