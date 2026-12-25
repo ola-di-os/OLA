@@ -249,3 +249,43 @@ def test_route_manifest_binds_endpoint_identity_and_policy():
         route.route_config, sort_keys=True, ensure_ascii=False, separators=(",", ":")
     ).encode()
     assert sha256(material).hexdigest() == route.route_config_digest
+
+
+def test_model_digest_is_validated_and_bound_to_route_digest():
+    import copy
+
+    first_digest = "sha256:" + "a" * 64
+    second_digest = "sha256:" + "b" * 64
+    base = {
+        "schema": "ola.model-routes/v1",
+        "routes": {
+            "*": {
+                "provider": "ollama",
+                "model": "qwen2.5:3b",
+                "model_digest": first_digest,
+            }
+        },
+    }
+    first = resolve_model_route("analyst", environ={
+        "OLA_MODEL_ROUTES_JSON": json.dumps(base),
+    })
+    base["routes"]["*"]["model_digest"] = second_digest
+    second = resolve_model_route("analyst", environ={
+        "OLA_MODEL_ROUTES_JSON": json.dumps(base),
+    })
+    assert first.route_config["model_digest"] == first_digest
+    assert second.route_config["model_digest"] == second_digest
+    assert first.route_config_digest != second.route_config_digest
+
+
+def test_model_router_rejects_malformed_provider_model_digest():
+    config = {
+        "schema": "ola.model-routes/v1",
+        "routes": {"analyst": {
+            "provider": "ollama",
+            "model": "qwen2.5:3b",
+            "model_digest": "sha256:short",
+        }},
+    }
+    with pytest.raises(ValueError, match="model_digest"):
+        resolve_model_route("analyst", environ={"OLA_MODEL_ROUTES_JSON": json.dumps(config)})
