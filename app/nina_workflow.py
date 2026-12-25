@@ -92,7 +92,7 @@ def execute_registered_node(node, deps, workflow_context=None):
         return _mcp_tool_call("sha256", {"value": value})
     if node.tool == "llm_agent":
         from .agent_runtime import _digest, _invoke_llm
-        structured_output = workflow_context.get("structured_output", True)
+        structured_output = context.get("structured_output", True)
         if structured_output:
             from .nina_contracts import (
                 NINA_WORKER_RESPONSE_SCHEMA,
@@ -189,6 +189,12 @@ def run_nina_workflow(*, tenant_id, requester_id, goal, allowed_tools, append,
             "source_commit": source_commit,
             "planner_provenance": provenance,
             "structured_output": structured_output,
+            "mission_plan": [
+                {"id": node.id, "tool": node.tool, "task": node.task,
+                 "needs": list(node.needs)}
+                for node in nodes
+            ],
+            "mission_node_count": len(nodes),
         }
 
         def run_isolated(node, deps):
