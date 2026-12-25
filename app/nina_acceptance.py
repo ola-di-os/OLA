@@ -69,7 +69,7 @@ def six_worker_plan() -> dict[str, Any]:
 def _normalise(value: Any) -> str:
     text = json.dumps(value, ensure_ascii=False, sort_keys=True).lower()
     text = text.replace("-", " ").replace("_", " ")
-    return re.sub(r"\\s+", " ", text)
+    return re.sub(r"\s+", " ", text)
 
 
 def validate_six_worker_semantics(results: dict[str, Any]) -> dict[str, Any]:
@@ -95,12 +95,13 @@ def validate_six_worker_semantics(results: dict[str, Any]) -> dict[str, Any]:
     for node_id in expected_ids:
         worker = results[node_id]
         output = worker.get("output") if isinstance(worker, dict) else None
+        raw_text = json.dumps(output, ensure_ascii=False, sort_keys=True).lower()
         text = _normalise(output)
         decision = output.get("decision") if isinstance(output, dict) else None
 
         if node_id == "tls_certificate_expiry":
             assertions = {
-                "exact_expiry_date": "2027-01-15" in text,
+                "exact_expiry_date": "2027-01-15" in raw_text,
                 "21_day_window": "21 day" in text,
                 "not_expired": any(term in text for term in (
                     "not expired", "has not expired", "not yet expired",
