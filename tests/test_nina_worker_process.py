@@ -5,7 +5,7 @@ import httpx
 import pytest
 
 from app.nina_workflow import run_nina_workflow, model_plan
-from app.workflow_engine import WorkflowPlanError, validate_plan
+from app.workflow_engine import WorkflowPlanError, validate_plan, _digest
 from app.agent_runtime import _invoke_llm
 
 
@@ -144,6 +144,24 @@ def test_six_default_nina_workers_have_six_distinct_child_processes(monkeypatch)
     assert all(event.get("worker_parent_pid") == os.getpid() for event in completed)
     assert all(event.get("execution_boundary") == "subprocess" for event in completed)
     assert all(event.get("exit_code") == 0 for event in completed)
+
+    planned = [
+        payload for kind, payload in writes
+        if kind == "workflow.planned"
+    ]
+    started = [
+        payload for kind, payload in writes
+        if kind == "task.started"
+    ]
+    assert len(planned) == 1
+    mission_context = planned[0]["worker_context"]
+    assert mission_context["mission_node_count"] == 6
+    assert len(mission_context["mission_plan"]) == 6
+    assert planned[0]["worker_context_digest"] == _digest(mission_context)
+    assert len(started) == 6
+    for start_event, completed_event in zip(started, completed):
+        assert start_event["worker_context_digest"]
+        assert start_event["worker_context_digest"] == completed_event["worker_context_digest"]
 
 
 def test_failed_worker_persists_bounded_diagnostics_instead_of_generic_error(monkeypatch):
