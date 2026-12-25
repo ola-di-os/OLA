@@ -25,7 +25,11 @@ def main() -> int:
     ):
         raise RuntimeError("a real provider and exact model identifier must be configured")
     provider = os.environ["OLA_LLM_PROVIDER"].strip().lower()
-    configured_model = os.getenv("OLA_LLM_MODEL") or os.getenv("OLLAMA_MODEL")
+    if provider not in {"openai", "ollama"}:
+        raise RuntimeError("six-worker acceptance supports only the explicit OpenAI and Ollama adapters")
+    configured_model = os.getenv("OLA_LLM_MODEL") or (
+        os.getenv("OLLAMA_MODEL") if provider == "ollama" else None
+    )
     model_digest = None
     if provider == "ollama":
         import httpx
