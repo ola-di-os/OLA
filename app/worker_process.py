@@ -32,6 +32,13 @@ class WorkerProcessError(RuntimeError):
         super().__init__(str(diagnostics.get("error_code", "WORKER_EXECUTION_FAILED")))
 
 
+def _canonical_digest(value: Any) -> str:
+    material = json.dumps(
+        value, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
+    return hashlib.sha256(material).hexdigest()
+
+
 def _classify_exception(exc: BaseException) -> tuple[str, str]:
     name = type(exc).__name__
     message = str(exc).lower()
@@ -162,6 +169,7 @@ def run_worker_process(
     request_bytes = json.dumps(
         request, sort_keys=True, ensure_ascii=False, separators=(",", ":")
     ).encode("utf-8")
+    request_context_digest = hashlib.sha256(request_bytes).hexdigest()
     if len(request_bytes) > MAX_REQUEST_BYTES:
         raise ValueError("worker request exceeds the bounded context size")
 
@@ -268,6 +276,20 @@ def run_worker_process(
     worker_parent_pid = envelope.get("worker_parent_pid")
     worker_started_ns = envelope.get("worker_started_ns")
     worker_finished_ns = envelope.get("worker_finished_ns")
+    if envelope.get("worker_context_digest") != request_context_digest:
+        raise WorkerProcessError(_diagnostic(
+            error_code="WORKER_CONTEXT_MISMATCH",
+            error_stage="worker_protocol",
+            error_class="WorkerContextDigestMismatch",
+            worker_pid=process.pid,
+            worker_parent_pid=os.getpid(),
+            worker_started_ns=started_parent_ns,
+            worker_finished_ns=finished_parent_ns,
+            exit_code=process.returncode,
+            stderr=stderr,
+            environ=env,
+        ))
+
     if (
         worker_pid != process.pid
         or worker_parent_pid != os.getpid()
@@ -342,6 +364,7 @@ def run_worker_process(
             "stderr_sha256": hashlib.sha256(stderr).hexdigest(),
             "stderr_excerpt": _safe_excerpt(stderr, env),
             "execution_boundary": "subprocess",
+            "worker_context_digest": request_context_digest,
         },
     )
 
@@ -377,8 +400,10 @@ def _child_main() -> int:
         )
         output = execute_registered_node(node, dependencies, workflow_context)
         finished = time.perf_counter_ns()
+        context_digest = _canonical_digest(request)
         envelope = {
             "status": "completed",
+            "worker_context_digest": context_digest,
             "output": output,
             "worker_pid": os.getpid(),
             "worker_parent_pid": os.getppid(),
@@ -397,6 +422,7 @@ def _child_main() -> int:
         error_code, error_stage = _classify_exception(exc)
         envelope = {
             "status": "failed",
+            "worker_context_digest": _canonical_digest(request) if isinstance(locals().get("request"), dict) else None,
             "worker_pid": os.getpid(),
             "worker_parent_pid": os.getppid(),
             "worker_started_ns": started,
