@@ -389,18 +389,20 @@ def verify_dag_records(records, *, tenant_id, run_id, expected_commit=None,
                                 or not 2048 <= num_ctx <= 32768
                             ))
                             or (provider_name == "ollama" and (
-                                route_config.get("max_output_tokens") is not None
+                                not isinstance(num_predict, int)
+                                or isinstance(num_predict, bool)
+                                or not 1 <= num_predict <= 2048
+                                or not isinstance(num_ctx, int)
+                                or isinstance(num_ctx, bool)
+                                or not 2048 <= num_ctx <= 32768
+                                or route_config.get("max_output_tokens") is not None
                             ))
                             or (provider_name == "openai" and (
-                                num_predict is not None or num_ctx is not None
-                                or (
-                                    route_config.get("max_output_tokens") is not None
-                                    and (
-                                        not isinstance(route_config.get("max_output_tokens"), int)
-                                        or isinstance(route_config.get("max_output_tokens"), bool)
-                                        or not 1 <= route_config["max_output_tokens"] <= 8192
-                                    )
-                                )
+                                num_predict is not None
+                                or num_ctx is not None
+                                or not isinstance(route_config.get("max_output_tokens"), int)
+                                or isinstance(route_config.get("max_output_tokens"), bool)
+                                or not 1 <= route_config["max_output_tokens"] <= 8192
                             ))
                             or not endpoint_policy_ok
                         ):
